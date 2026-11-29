@@ -1,15 +1,17 @@
 services:
   db:
-    image: postgres:16
+    build: ./db 
     environment:
       POSTGRES_DB: coldguard
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      API_DB_PASSWORD: ${API_DB_PASSWORD}        
+      CAM_DB_PASSWORD: ${CAM_DB_PASSWORD}        
+      SEED_USER_PASSWORD: ${SEED_USER_PASSWORD} 
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
-      - ./db:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d coldguard"]
       interval: 3s
