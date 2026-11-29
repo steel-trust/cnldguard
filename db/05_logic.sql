@@ -28,6 +28,8 @@ CREATE FUNCTION tcm.same_group(p_alarm tcm.alarm, p_judgment_id BIGINT) RETURNS 
     SELECT j.run_id = p_alarm.run_id AND j.domain = p_alarm.domain AND j.data_id = p_alarm.data_id
        AND j.stand IS NOT DISTINCT FROM p_alarm.stand
        AND (j.domain <> 'workroll' OR p_alarm.group_key = 'roll:' || j.roll_id)
+       AND (j.domain NOT IN ('bearing', 'electrical') OR p_alarm.group_key = 'stand:' || j.stand)
+       AND (j.domain <> 'reduction' OR p_alarm.group_key = 'coil:' || j.row_num)   -- 압하 = 코일 단위 단발
     FROM tcm.judgment j WHERE j.judgment_id = p_judgment_id
 $$;
 

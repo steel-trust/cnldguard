@@ -16,14 +16,14 @@ CREATE TABLE tcm.user_scope (
     PRIMARY KEY (user_id, domain)
 );
 
--- 경보: 분야마다 묶는 단위(group_key)가 다르다. 작업롤=롤, 베어링·전기=스탠드, 압하=연속 구간 시작 코일
+-- 경보: 분야마다 묶는 단위(group_key)가 다르다. 작업롤=롤, 베어링·전기=스탠드, 압하=코일 1개 (단발 이상)
 CREATE TABLE tcm.alarm (
     alarm_id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     run_id             BIGINT,
     domain             VARCHAR(20) NOT NULL,
     data_id            SMALLINT    NOT NULL,
     stand              SMALLINT CHECK (stand BETWEEN 1 AND 5),
-    group_key          VARCHAR(40) NOT NULL,              -- 예: roll:123, stand:3, seg:5-1200
+    group_key          VARCHAR(40) NOT NULL,              -- 예: roll:123, stand:3, coil:1200 (트리거가 형식 검사)
     occurrence         SMALLINT    NOT NULL DEFAULT 1 CHECK (occurrence >= 1),
     first_judgment_id  BIGINT REFERENCES tcm.judgment ON DELETE RESTRICT,
     latest_judgment_id BIGINT,

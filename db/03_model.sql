@@ -35,7 +35,7 @@ CREATE TABLE tcm.judgment (
     prob           REAL CHECK (prob BETWEEN 0 AND 1),
     pred_value     REAL,
     actual_value   REAL,
-    decision       VARCHAR(10) NOT NULL CHECK (decision IN ('normal', 'watch', 'inspect')),
+    decision       VARCHAR(10) NOT NULL CHECK (decision IN ('normal', 'watch', 'inspect', 'hold')),   -- hold = 판정 보류 (신규 제품·계산 불가)
     cause_hint     VARCHAR(20),
     product_is_new BOOLEAN NOT NULL DEFAULT false,
     features       JSONB NOT NULL DEFAULT '{}',           -- 분야별 파생변수 (DB 구조 변경 없이 추가)
