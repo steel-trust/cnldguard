@@ -18,5 +18,20 @@ services:
       timeout: 3s
       retries: 20
 
+  api:
+    build: ./api
+    environment:
+      DB_HOST: db
+      DB_NAME: coldguard
+      DB_USER: coldguard_api
+      DB_PASSWORD: ${API_DB_PASSWORD}
+      SESSION_SECRET: ${SESSION_SECRET}
+      REPLAY_START: "2000"
+    ports:
+      - "8000:8000"          # 로컬 개발용(같은 와이파이의 웹 담당도 접속). 서버 배포 때는 nginx 뒤로 숨긴다
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   pgdata:
