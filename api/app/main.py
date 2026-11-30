@@ -274,10 +274,12 @@ def alarm_row(r: dict) -> dict:
 
 
 @app.get('/api/alarms', tags=['경보'], summary='API-02 경보 목록 (재생 위치까지, 내 담당 분야만, 최신순)')
-def alarms(status: Optional[Literal['open', 'acknowledged', 'in_progress', 'done']] = None,
-           domain: Optional[Literal['workroll', 'bearing', 'electrical', 'reduction']] = None,
+def alarms(status: Optional[Literal['all', 'open', 'acknowledged', 'in_progress', 'done']] = Query(None, description='all 또는 비우면 전체'),
+           domain: Optional[Literal['all', 'workroll', 'bearing', 'electrical', 'reduction']] = Query(None, description='all 또는 비우면 내 담당 분야 전체'),
            limit: int = Query(50, ge=1, le=500), before: Optional[int] = Query(None, description='다음 페이지: 직전 응답의 next_before'),
            user: dict = Depends(current_user)):
+    status = None if status == 'all' else status
+    domain = None if domain == 'all' else domain
     upto = replay.current()
     sql = ALARM_SQL + """ AND (%(domains)s::text[] IS NULL OR a.domain = ANY(%(domains)s::text[]))
         AND (%(status)s::text IS NULL OR a.status = %(status)s::text)
