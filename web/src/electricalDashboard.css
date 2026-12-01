@@ -1,0 +1,16 @@
+/* SteelTrust electrical operator: standalone, mobile-friendly styles */
+.st-power-dashboard{display:grid;gap:16px;min-width:0}
+.st-power-selector{display:flex;gap:8px;flex-wrap:wrap;margin:15px 0}
+.st-power-selector button{min-width:58px;border:1px solid var(--st-ui-border,rgba(130,150,170,.35));background:transparent;color:inherit;border-radius:10px;padding:9px 14px;font:inherit;cursor:pointer}
+.st-power-selector button.selected,.st-power-stand.selected{border-color:#38bba8;background:rgba(56,187,168,.12)}
+.st-power-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0}
+.st-power-kpis>div{background:var(--st-ui-surface,rgba(130,150,170,.08));border:1px solid var(--st-ui-border,rgba(130,150,170,.2));border-radius:12px;padding:14px;display:grid;gap:8px;min-width:0}
+.st-power-kpis span{font-size:12px;opacity:.8}.st-power-kpis strong{font-size:22px;line-height:1.2;overflow-wrap:anywhere}.st-power-kpis small{font-size:11px;opacity:.7}.st-power-warning{color:#f07873}
+.st-power-chart{width:100%;min-height:240px;border:1px solid var(--st-ui-border,rgba(130,150,170,.2));border-radius:12px;padding:12px 4px;background:rgba(120,150,170,.04)}
+.st-power-chart svg{width:100%;height:auto;display:block;min-height:210px}.st-power-empty{padding:70px 12px;text-align:center;opacity:.75}
+.st-power-legend{display:flex;gap:20px;flex-wrap:wrap;margin:10px 0;font-size:12px;opacity:.85}.st-power-legend span{display:flex;gap:8px;align-items:center}.st-power-line{width:20px;border-top:3px solid #38bba8}.st-power-dot{width:10px;height:10px;border-radius:50%;background:#f26d68}
+.st-power-stand-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px;margin-top:14px}
+.st-power-stand{border:1px solid var(--st-ui-border,rgba(130,150,170,.24));background:var(--st-ui-surface,rgba(130,150,170,.08));color:inherit;border-radius:12px;padding:12px;cursor:pointer;text-align:left;min-width:0;display:grid;gap:10px}
+.st-power-stand span{display:grid;gap:5px}.st-power-stand small{font-size:11px;opacity:.7}.st-power-stand b{font-size:17px;overflow-wrap:anywhere}
+@media(max-width:850px){.st-power-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.st-power-stand-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:480px){.st-power-kpis>div{padding:10px}.st-power-kpis strong{font-size:18px}.st-power-selector button{min-width:52px;padding:9px}.st-power-chart{min-height:180px;padding:4px 0}.st-power-chart svg{min-height:170px}}

@@ -1,0 +1,253 @@
+/* STEELTRUST_FORM_SPACING_V2 — aligned form controls, responsive filters. */
+:root {
+  --st-field-label-gap: 12px;
+  --st-field-height: 46px;
+  --st-field-padding: 12px;
+  --st-field-radius: 9px;
+  --st-field-bg: #101a26;
+  --st-field-border: #42566a;
+  --st-field-text: #e9edf4;
+  --st-field-label: #d5e2ef;
+  --st-field-focus: #59c9be;
+}
+:root[data-theme="light"] {
+  --st-field-bg: #fff;
+  --st-field-border: #aebfce;
+  --st-field-text: #1e3449;
+  --st-field-label: #344e63;
+  --st-field-focus: #087f76;
+}
+/* Native controls and their text labels share the same left outer edge.
+   Checkbox, radio, range, upload and hidden fields deliberately excluded. */
+.shell main label:has(> :is(select, textarea, input:where(:not([type]),[type="text"],[type="number"],[type="password"],[type="date"],[type="datetime-local"],[type="email"],[type="search"],[type="tel"],[type="url"]))):not(.btn) {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: var(--st-field-label-gap);
+  min-width: 0;
+  padding-inline: 0;
+  text-indent: 0;
+  text-align: start;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--st-field-label);
+}
+.shell main label:not(.btn) > :is(select,textarea,input:where(:not([type]),[type="text"],[type="number"],[type="password"],[type="date"],[type="datetime-local"],[type="email"],[type="search"],[type="tel"],[type="url"])) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  box-sizing: border-box;
+  font-weight: 400;
+  text-align: start;
+}
+.shell main :is(label:not(.btn) > select, label:not(.btn) > input:where(:not([type]),[type="text"],[type="number"],[type="password"],[type="date"],[type="datetime-local"],[type="email"],[type="search"],[type="tel"],[type="url"]), .st-ops-controls > select, .cg-workflow-controls > select, .cg-workflow-controls > input, .ops-actions > input:where([type="password"],[type="text"]), .cg-setting > select) {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  height: var(--st-field-height);
+  padding: 0 var(--st-field-padding);
+  border: 1px solid var(--st-field-border);
+  border-radius: var(--st-field-radius);
+  background: var(--st-field-bg);
+  color: var(--st-field-text);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: normal;
+  text-indent: 0;
+  box-shadow: none;
+}
+.shell main :is(label:not(.btn) > select, .st-ops-controls > select, .cg-workflow-controls > select, .cg-setting > select) {
+  appearance: auto;
+  resize: none;
+}
+.shell main :is(label:not(.btn) > textarea, label + textarea, .st-ops-item textarea, .cg-workflow-heading textarea, textarea[aria-label="조치 내용"]) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 10px var(--st-field-padding);
+  border: 1px solid var(--st-field-border);
+  border-radius: var(--st-field-radius);
+  background: var(--st-field-bg);
+  color: var(--st-field-text);
+  font: inherit;
+  font-weight: 400;
+  text-align: start;
+  resize: vertical;
+}
+.shell main :is(label:not(.btn) > select, label:not(.btn) > input:where(:not([type]),[type="text"],[type="number"],[type="password"],[type="date"],[type="datetime-local"],[type="email"],[type="search"],[type="tel"],[type="url"]), label:not(.btn) > textarea, label + textarea, .st-ops-controls > select, .cg-workflow-controls > select, .cg-workflow-controls > input, .ops-actions > input, .cg-setting > select):focus-visible {
+  outline: 2px solid var(--st-field-focus);
+  outline-offset: 2px;
+}
+/* Sensor analytics: identical vertical fields, never squeeze label into a thin column. */
+.shell main .cg-controls:has(> label > select) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  justify-content: start;
+  gap: 16px;
+  width: 100%;
+  max-width: 520px;
+}
+.shell main .cg-controls > label:has(> select) {
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.shell main .cg-controls > label > select { width: 100%; min-width: 0; }
+/* Historical, export, administrator and maintenance fields share top alignment. */
+.shell main :is(.ha-fields,.export-grid,.ops-form,.st-manual-grid) {
+  align-items: start;
+  gap: 16px;
+}
+.shell main :is(.ha-fields,.export-grid,.ops-form,.st-manual-grid) > label {
+  margin: 0;
+  width: 100%;
+}
+.shell main .ops-form > .btn { align-self: end; min-height: var(--st-field-height); }
+/* Data quality: both selects are the same width; align action button to boxes. */
+.shell main :is(.st-ops-controls,.wr-controls):has(> label > select) {
+  align-items: flex-end;
+  column-gap: 16px;
+  row-gap: 12px;
+}
+.shell main :is(.st-ops-controls,.wr-controls) > label:has(> select) { margin-block: 0; }
+.shell main .st-ops-controls > label:has(> select) { flex: 0 1 156px; min-width: 100px; }
+.shell main :is(.st-ops-controls,.wr-controls):has(> label > select) > .btn { min-height: var(--st-field-height); margin-block: 0; }
+.shell main .wr-controls > label:has(> select) { flex: 0 1 180px; min-width: 130px; }
+.shell main .wr-label { color: var(--st-field-label); font-size: 13px; font-weight: 600; line-height: 1.4; text-align: start; }
+.shell main .wr-label + .wr-stands { margin-top: var(--st-field-label-gap); }
+.shell main .wr-stands > .btn { min-height: var(--st-field-height); }
+/* Unlabeled toolbar filters stay inline and keep their existing actions. */
+.shell main .st-ops-controls > select { width: auto; min-width: 132px; margin: 0; }
+.shell main .cg-workflow-controls > :is(select,input) { margin-block: 0; }
+/* Separate labels in legacy maintenance and RUL forms. */
+.shell main label:has(+ :is(select, textarea, input:where(:not([type]),[type="text"],[type="number"],[type="password"],[type="date"],[type="datetime-local"],[type="email"],[type="search"],[type="tel"],[type="url"]))) {
+  display: block;
+  margin-block-end: var(--st-field-label-gap);
+  padding-inline: 0;
+  text-align: start;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--st-field-label);
+}
+.shell main label + :is(select, textarea, input:where(:not([type]),[type="text"],[type="number"],[type="password"],[type="date"],[type="datetime-local"],[type="email"],[type="search"],[type="tel"],[type="url"])) { margin-block-start: 0; margin-inline: 0; }
+.login-page .login-panel form label:has(+ .login-field) { margin-bottom: var(--st-field-label-gap); }
+@media (max-width: 520px) {
+  .shell main .cg-controls:has(> label > select) { grid-template-columns: minmax(0, 1fr); max-width: none; gap: 14px; }
+  .shell main .ha-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .shell main .ha-fields > label:nth-child(-n+2) { grid-column: 1 / -1; }
+  .shell main .st-ops-controls > label:has(> select) { flex: 1 1 120px; min-width: 0; }
+  .shell main .wr-controls:has(> label > select) { align-items: stretch; }
+  .shell main .wr-controls > label:has(> select) { flex: 1 1 100%; }
+}
+@media (max-width: 350px) { .shell main .ha-fields { grid-template-columns: minmax(0,1fr); } }
+
+/* STEELTRUST_FIELD_ALIGNMENT_V3 — explicit field captions + robust native select.
+   Keep the native option popup and keyboard handling; only style the closed box. */
+:root {
+  --st-select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24'%3E%3Cpath d='m6 9 6 6 6-6' fill='none' stroke='%23d5e2ef' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+:root[data-theme="light"] {
+  --st-select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24'%3E%3Cpath d='m6 9 6 6 6-6' fill='none' stroke='%23344e63' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+/* Scope to labels that directly own a text field, not a checkbox, radio or slider. */
+.shell main label:has(> :is(select,textarea,input:where(:not([type]),[type="text"],[type="number"],[type="password"],[type="date"],[type="datetime-local"],[type="email"],[type="search"],[type="tel"],[type="url"]))):not(.btn) {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) !important;
+  grid-auto-flow: row !important;
+  justify-items: stretch !important;
+  align-items: start !important;
+  gap: 12px !important;
+  padding: 0 !important;
+  text-indent: 0 !important;
+  text-align: left !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+}
+.shell main label > :is(.st-field-caption,span):has(~ :is(select,textarea,input:where(:not([type]),[type="text"],[type="number"],[type="password"],[type="date"],[type="datetime-local"],[type="email"],[type="search"],[type="tel"],[type="url"]))) {
+  display: block !important;
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  text-indent: 0 !important;
+  text-align: left !important;
+  justify-self: start !important;
+  line-height: 1.4;
+}
+.shell main label:not(.btn) > :is(select,textarea,input:where(:not([type]),[type="text"],[type="number"],[type="password"],[type="date"],[type="datetime-local"],[type="email"],[type="search"],[type="tel"],[type="url"])) {
+  display: block !important;
+  justify-self: stretch !important;
+  align-self: start !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  margin: 0 !important;
+  box-sizing: border-box !important;
+  text-align: left !important;
+  text-indent: 0 !important;
+}
+/* Use one predictable arrow at the right-center in every single-select in the main UI.
+   Background-image is intentional, rather than relying on OS/native arrow layout. */
+.shell main select:not([multiple]):not([size]),
+.shell main select[size="1"]:not([multiple]) {
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
+  display: block !important;
+  box-sizing: border-box !important;
+  height: 46px !important;
+  min-height: 46px !important;
+  max-height: 46px !important;
+  padding: 0 36px 0 12px !important;
+  margin-block: 0 !important;
+  border: 1px solid var(--st-field-border) !important;
+  border-radius: 9px !important;
+  background-color: var(--st-field-bg) !important;
+  background-image: var(--st-select-arrow) !important;
+  background-repeat: no-repeat !important;
+  background-position: right 12px center !important;
+  background-size: 16px 16px !important;
+  color: var(--st-field-text) !important;
+  font-family: inherit !important;
+  font-size: 14px !important;
+  font-weight: 400 !important;
+  line-height: normal !important;
+  text-indent: 0 !important;
+  text-align: left !important;
+  cursor: pointer;
+  resize: none !important;
+}
+.shell main select:disabled { cursor: not-allowed; opacity: .6; }
+.shell main select:focus-visible { outline: 2px solid var(--st-field-focus); outline-offset: 2px; }
+.shell main select option { background-color: var(--st-field-bg); color: var(--st-field-text); }
+/* Separate legacy label/control pairs have the same left edge as wrapped fields. */
+.shell main label:has(+ :is(select,textarea,input:where(:not([type]),[type="text"],[type="number"],[type="password"],[type="date"],[type="datetime-local"],[type="email"],[type="search"],[type="tel"],[type="url"]))) {
+  padding-inline: 0 !important; margin-inline: 0 !important; text-indent: 0 !important; text-align: left !important;
+}
+.shell main label + :is(select,textarea,input:where(:not([type]),[type="text"],[type="number"],[type="password"],[type="date"],[type="datetime-local"],[type="email"],[type="search"],[type="tel"],[type="url"])) {
+  margin-inline: 0 !important; box-sizing: border-box !important;
+}
+.shell main .cg-controls:has(> label > select) {
+  display: grid !important;
+  grid-template-columns: repeat(2,minmax(0,1fr)) !important;
+  align-items: start !important;
+  justify-items: stretch !important;
+  gap: 16px !important;
+}
+.shell main .cg-controls > label:has(> select) { width: 100% !important; margin: 0 !important; }
+@media(max-width:520px) {
+  .shell main .cg-controls:has(> label > select) { grid-template-columns: minmax(0,1fr) !important; gap: 14px !important; }
+}
+@media(forced-colors:active) {
+  .shell main select:not([multiple]):not([size]), .shell main select[size="1"]:not([multiple]) {
+    appearance: auto !important; background-image: none !important; padding-inline: 12px !important;
+  }
+}
