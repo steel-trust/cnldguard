@@ -14,30 +14,35 @@
 | `model/` | 전처리·모델 코드 (`.py`) | data |
 | `notebooks/` | EDA·실험 노트북 (1인 1파일) | data |
 | `docs/` | 기획·명세 문서 | PM |
-| `data/` | **git에 올리지 않음.** 공유 드라이브에서 받아 넣는다 | — |
+| `demo/` | 데모 초기화(`init`)와 판정 결과(`db_export`, 라벨 없음) | backend |
+| `data/` | **git에 올리지 않음.** 파일 5는 `init`이 Zenodo에서 받아 여기에 둔다 | — |
 
 ## 실행 (clone → 화면까지 한 번에)
 
-준비물: Docker Desktop, bash(WSL·Git Bash·macOS 터미널), 공유 드라이브의 **파일 5 CSV**와 데이터팀 **`db_export` 폴더**
+준비물: **Docker Desktop만** 있으면 됩니다. 맥·윈도우·리눅스 모두 같은 방법입니다 (bash·WSL 필요 없음).
 
 ```bash
 git clone https://github.com/steel-trust/cnldguard.git
 cd cnldguard
-cp .env.example .env                 # 비밀번호 채우기 (영문·숫자만)
-docker compose up -d --build         # db + api + web(대시보드)
-docker compose ps                    # db: healthy, api·web: Up
-
-# 데이터 적재 (처음 한 번)
-bash scripts/load_tcm.sh 5 <파일5.csv 경로>
-bash scripts/load_judgment.sh <db_export 폴더 경로>
+cp .env.example .env                 # 윈도우 PowerShell: copy .env.example .env
+docker compose up -d --build         # db + init(데이터 적재) + api + web
+docker compose logs -f init          # "[init] 완료" 가 나오면 준비 끝 (Ctrl+C로 빠져나옴)
 ```
 
+- 처음 한 번은 몇 분 걸린다. `init` 컨테이너가 파일 5 내려받기(Zenodo) → DB 적재 → 판정 결과(`demo/db_export`) 적재까지 하고 종료한다. 다시 켜면 이미 있는 것은 건너뛴다.
 - 대시보드: **http://localhost:8080** (같은 네트워크의 다른 PC는 `http://<이 PC IP>:8080`)
-- 로그인: 시연 계정(`operator01`, `workroll01`, `workroll_lead`, `manager01`, `admin01` …) + `.env`의 `SEED_USER_PASSWORD`
+- 로그인: 시연 계정(`operator01`, `workroll01`, `workroll_lead`, `manager01`, `admin01` …) + `.env`의 `SEED_USER_PASSWORD` (예시 값 `demo2026`)
+- 재생은 멈춤 상태로 시작한다. 대시보드의 재생 버튼(또는 Swagger `POST /api/replay` `{"command":"play"}`)을 누른다.
 - API 문서: http://localhost:8000/api/docs · DB 접속: `docker compose exec db psql -U coldguard -d coldguard`
+- `api`가 안 뜨면 `docker compose logs init` 부터 본다 (처음 켤 때 인터넷이 끊겨 Zenodo에서 못 받는 경우 등).
 - 5432 포트가 이미 쓰이는 PC(로컬 PostgreSQL)는 `docker-compose.yml`의 db 포트를 `127.0.0.1:5433:5432`로 바꿔 띄운다 (커밋하지 않음)
+- `.env.example`의 값은 내 PC 데모용 예시다. 서버에 올릴 때는 반드시 다른 값을 쓴다.
 
 끄기: `docker compose down` (데이터 유지) / `docker compose down -v` (DB 초기화)
+
+**데이터팀이 새 판정 결과를 주면**: `demo/db_export/`의 파일을 바꿔 커밋한다. 다음 `docker compose up` 때 `init`이 새 규칙 버전을 적재한다. (`.pkl` 모델 파일은 올리지 않는다)
+
+**데이터 출처**: 원본은 Zenodo 공개 데이터 [TCM dataset](https://zenodo.org/records/11469702) (CC BY 4.0) 파일 5. `demo/db_export/`는 이 데이터로 만든 모델 판정 결과(확률·판정)이며 정답 라벨은 들어 있지 않다.
 
 ### 화면만 고치며 개발할 때 (web/)
 
