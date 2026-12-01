@@ -1,0 +1,44 @@
+# 테스트 전용 (시연 DB와 완전히 분리된 일회용 환경)
+# - 프로젝트 이름이 달라서 시연용 db·api 컨테이너와 데이터에 손대지 않는다
+# - DB는 메모리(tmpfs)에만 만들어지고, 끝나면 사라진다. 포트도 밖으로 열지 않는다
+# - 아래 비밀번호는 이 일회용 테스트 DB 전용이다 (.env의 진짜 값과 다르게 둘 것)
+# 실행: bash scripts/run_tests.sh
+name: coldguard-test
+
+services:
+  test-db:
+    build: ./db
+    environment:
+      POSTGRES_DB: coldguard
+      POSTGRES_USER: coldguard
+      POSTGRES_PASSWORD: test-owner-pw
+      API_DB_PASSWORD: test-api-pw
+      CAM_DB_PASSWORD: test-cam-pw
+      SEED_USER_PASSWORD: test-seed-pw
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U coldguard -d coldguard"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  test:
+    build:
+      context: ./api
+      dockerfile: Dockerfile.test
+    environment:
+      DB_HOST: test-db
+      DB_NAME: coldguard
+      DB_USER: coldguard_api           # 앱은 실제와 같은 권한(API 계정)으로 접속
+      DB_PASSWORD: test-api-pw
+      TEST_OWNER_USER: coldguard       # 테스트 데이터 준비용 (소유자 계정)
+      TEST_OWNER_PASSWORD: test-owner-pw
+      SEED_USER_PASSWORD: test-seed-pw
+      SESSION_SECRET: test-only-secret
+      REPLAY_START: "100"              # 테스트 세계는 행 90~160
+    volumes:
+      - ./api:/srv
+    depends_on:
+      test-db:
+        condition: service_healthy

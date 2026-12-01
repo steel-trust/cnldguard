@@ -20,3 +20,5 @@ dist/
 # OS / 편집기
 .DS_Store
 .vscode/
+.pytest_cache/
+.coverage

@@ -1,0 +1,7 @@
+# 테스트 실행용 이미지 (서비스용 api 이미지 + pytest). 코드는 docker-compose.test.yml이 폴더째 연결한다
+FROM python:3.12-slim
+WORKDIR /srv
+COPY requirements.txt requirements-dev.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-dev.txt
+ENV PYTHONDONTWRITEBYTECODE=1 COVERAGE_FILE=/tmp/.coverage
+CMD ["pytest"]
