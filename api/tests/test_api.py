@@ -195,3 +195,92 @@ def test_replace_request_approval_flow(login, goto):
 
     r = lead.post(f'/api/actions/{action_id}/approval', json={'result': 'approved'})
     assert r.status_code == 201 and r.json()['alarm_status'] == 'done'
+
+
+# ---------- 남은 코일 수(RUL) ----------
+def test_workroll_alarm_has_rul(login, goto):
+    """테스트 세계: S3 롤은 코일당 0.5 km → 행 103(장착 후 14코일, 6.5 km)에서 RUL 227"""
+    goto(110)
+    a = find_alarm(items(login('operator01')), 'workroll')
+    assert a['roll']['coils_since_install'] == 14
+    assert a['roll']['rul'] == 227
+
+
+# ---------- 판정 방법 비교 ----------
+def test_judgment_methods_lists_same_coil_and_stand(login, goto):
+    goto(110)
+    c = login('operator01')
+    a = find_alarm(items(c), 'bearing', stand=2)
+    r = c.get(f"/api/judgments/{a['latest']['judgment_id']}/methods")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body['domain'] == 'bearing' and body['stand'] == 2
+    m = body['items'][0]
+    assert m['method'] == 'model' and m['is_active'] and m['alarm'] is True and m['threshold'] == 0.5
+
+
+def test_judgment_methods_respects_domain_scope(login, goto):
+    goto(110)
+    a = find_alarm(items(login('operator01')), 'workroll')
+    assert login('bearing01').get(f"/api/judgments/{a['latest']['judgment_id']}/methods").status_code == 403
+
+
+# ---------- 승인 이력 ----------
+def test_approval_history_after_decision(login, goto):
+    """test_replace_request_approval_flow 뒤에 돈다 (파일 순서). 그 승인이 이력에 보여야 한다"""
+    goto(110)
+    r = login('workroll_lead').get('/api/approvals/history')
+    assert r.status_code == 200, r.text
+    got = r.json()['items']
+    assert got and got[0]['decision'] == 'approved' and got[0]['decided_by'] == 'workroll_lead'
+    assert got[0]['requested_by'] == 'workroll01' and got[0]['domain'] == 'workroll'
+
+
+def test_approval_history_scoped_and_forbidden(login):
+    assert login('bearing_lead').get('/api/approvals/history').json()['items'] == []   # 다른 분야 반장
+    assert login('operator01').get('/api/approvals/history').status_code == 403         # 승인·보고 권한 없음
+
+
+# ---------- 계정 관리 ----------
+def test_users_only_for_user_manage(login):
+    assert login('operator01').get('/api/users').status_code == 403
+    r = login('admin01').get('/api/users')
+    assert r.status_code == 200
+    u = next(x for x in r.json()['items'] if x['username'] == 'bearing01')
+    assert u['role'] == 'engineer' and u['domains'] == ['bearing'] and u['active'] is True
+
+
+def test_user_create_update_reset_and_login(app_module, login):
+    from fastapi.testclient import TestClient
+    admin = login('admin01')
+    r = admin.post('/api/users', json={'username': 'pytest_eng', 'role': 'engineer', 'domains': ['bearing'], 'password': 'pytest-pw-1'})
+    assert r.status_code == 201, r.text
+    uid = r.json()['user_id']
+    assert r.json()['must_change_password'] is True
+    assert admin.post('/api/users', json={'username': 'pytest_eng', 'role': 'viewer', 'domains': ['all'], 'password': 'pytest-pw-1'}).status_code == 409
+
+    r = admin.patch(f'/api/users/{uid}', json={'role': 'lead', 'domains': ['bearing', 'electrical']})
+    assert r.status_code == 200 and r.json()['role'] == 'lead' and r.json()['domains'] == ['bearing', 'electrical']
+
+    temp = admin.post(f'/api/users/{uid}/reset-password').json()['temp_password']
+    c = TestClient(app_module.app)
+    r = c.post('/api/auth/login', json={'username': 'pytest_eng', 'password': temp})
+    assert r.status_code == 200 and r.json()['must_change_password'] is True
+    assert c.post('/api/auth/password', json={'current_password': temp, 'new_password': 'pytest-pw-2'}).status_code == 200
+
+    assert admin.patch(f'/api/users/{uid}', json={'active': False}).json()['active'] is False
+    assert TestClient(app_module.app).post('/api/auth/login', json={'username': 'pytest_eng', 'password': 'pytest-pw-2'}).status_code == 401
+
+
+def test_admin_cannot_lock_self_out(login):
+    admin = login('admin01')
+    me = admin.get('/api/auth/me').json()
+    assert admin.patch(f"/api/users/{me['user_id']}", json={'active': False}).status_code == 409
+    assert admin.patch(f"/api/users/{me['user_id']}", json={'role': 'viewer'}).status_code == 409
+
+
+def test_user_create_validates_input(login):
+    admin = login('admin01')
+    assert admin.post('/api/users', json={'username': 'x', 'role': 'viewer', 'domains': ['all'], 'password': 'pytest-pw-1'}).status_code == 422
+    assert admin.post('/api/users', json={'username': 'pytest_bad', 'role': 'viewer', 'domains': [], 'password': 'pytest-pw-1'}).status_code == 400
+    assert admin.post('/api/users', json={'username': 'pytest_bad', 'role': 'viewer', 'domains': ['roll'], 'password': 'pytest-pw-1'}).status_code == 400

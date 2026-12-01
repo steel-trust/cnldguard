@@ -6,6 +6,9 @@
 - 정답 라벨은 DB에 없고, 이 API도 다루지 않는다
 """
 import os
+import re
+import secrets
+import string
 import threading
 import time
 from contextlib import contextmanager
@@ -31,6 +34,7 @@ LAST_ROW = 20004
 SIM_BASE = datetime(2026, 12, 1, 6, 0, tzinfo=timezone(timedelta(hours=9)))
 SIM_STEP = timedelta(minutes=2)                          # 가상 시각: 코일 1개 = 2분 (원본에 시각이 없음)
 ACT_ROLES = {'operator', 'engineer', 'lead', 'manager', 'admin'}   # viewer는 조회만
+MILEAGE_LIMIT = 120.0                                    # 작업롤 마일리지 한계(km). DB 함수 roll_status_asof와 같은 기준
 
 app = FastAPI(
     title='ColdGuard AI API',
@@ -245,7 +249,7 @@ SELECT a.alarm_id, a.domain, a.group_key, a.stand, a.occurrence, a.status, a.cre
        f.judgment_id AS first_judgment_id, f.row_num AS first_row,
        l.judgment_id AS latest_judgment_id, l.row_num AS latest_row,
        l.score, l.prob, l.decision, l.roll_id, r.rule_version, r.model_name,
-       cs.roll_campaign, cs.coils_since_install
+       cs.roll_campaign, cs.coils_since_install, cs.work_roll_mileage
 FROM tcm.alarm a
 JOIN tcm.model_run m ON m.run_id = a.run_id AND m.is_active
 JOIN tcm.rule r ON r.rule_version = m.rule_version
@@ -259,6 +263,13 @@ WHERE NOT a.is_test AND a.deleted_at IS NULL AND a.data_id = %(data_id)s AND f.r
 """
 
 
+def rul_coils(coils: Optional[int], mileage: Optional[float]) -> Optional[int]:
+    """남은 코일 수(RUL) = (한계 마일리지 - 현재 마일리지) / 코일당 마일리지. tcm.roll_status_asof와 같은 식"""
+    if coils is None or mileage is None or coils <= 1 or mileage <= 0:
+        return None
+    return max(int((MILEAGE_LIMIT - mileage) // (mileage / (coils - 1))), 0)
+
+
 def alarm_row(r: dict) -> dict:
     return {
         'alarm_id': r['alarm_id'], 'domain': r['domain'], 'group_key': r['group_key'], 'stand': r['stand'],
@@ -268,7 +279,8 @@ def alarm_row(r: dict) -> dict:
         'summary': {'score': r['score'], 'prob': r['prob'], 'decision': r['decision'],
                     'rule_version': r['rule_version'], 'model_name': r['model_name']},
         'roll': None if r['roll_id'] is None else {'roll_id': r['roll_id'], 'roll_campaign': r['roll_campaign'],
-                                                   'coils_since_install': r['coils_since_install']},
+                                                   'coils_since_install': r['coils_since_install'],
+                                                   'rul': rul_coils(r['coils_since_install'], r.get('work_roll_mileage'))},
         'created_at': r['created_at'], 'updated_at': r['updated_at'],
     }
 
@@ -430,3 +442,203 @@ def post_approval(action_id: int, body: ApprovalIn, user: dict = Depends(current
     except psycopg.Error as e:
         raise db_error(e)
     return {'approval_id': row['approval_id'], 'alarm_id': st['alarm_id'], 'alarm_status': st['status'], 'decided_at': row['decided_at']}
+
+
+# ---------- 권한 (tcm.role.permissions) ----------
+def require_permission(conn, user: dict, *perms: str) -> None:
+    """역할의 권한 목록에 perms 중 하나라도 있어야 한다 (역할 권한은 DB에서 바로 읽어 바뀐 값이 즉시 반영)"""
+    row = conn.execute('SELECT permissions FROM tcm.role WHERE role = %s', (user['role'],)).fetchone()
+    if not row or not set(perms) & set(row['permissions']):
+        raise ApiError(403, 'forbidden', '이 기능을 쓸 권한이 없습니다')
+
+
+# ---------- 판정 방법 비교 ----------
+METHOD_KEY = {'fixed_limit': 'fixed', 'cusum': 'cusum', 'ewma': 'ewma', 'ml': 'model'}
+
+
+@app.get('/api/judgments/{judgment_id}/methods', tags=['판정'],
+         summary='판정 방법 비교: 같은 코일·같은 스탠드를 고정 상한값·CUSUM·제안 모델로 판정한 결과')
+def judgment_methods(judgment_id: int, user: dict = Depends(current_user)):
+    upto = replay.current()
+    with db() as conn:
+        base = conn.execute('SELECT coil_id, domain, stand FROM tcm.judgment WHERE judgment_id = %s AND row_num <= %s',
+                            (judgment_id, upto)).fetchone()
+        if not base:
+            raise ApiError(404, 'not_found', '판정이 없거나 아직 재생 위치에 도달하지 않았습니다')
+        allowed = domain_filter(user)
+        if allowed is not None and base['domain'] not in allowed:
+            raise ApiError(403, 'forbidden', '담당 분야가 아닌 판정입니다')
+        # 비교용 실행은 is_active=false로 적재한다 (분야마다 활성 실행은 1개라 경보·화면에는 영향 없음)
+        rows = conn.execute(
+            """SELECT j.judgment_id, j.decision, j.score, j.prob, r.method, r.rule_version, r.model_name,
+                      (r.params->>'threshold')::float AS threshold, m.is_active
+               FROM tcm.judgment j JOIN tcm.model_run m USING (run_id) JOIN tcm.rule r USING (rule_version)
+               WHERE j.coil_id = %s AND j.domain = %s AND j.stand IS NOT DISTINCT FROM %s
+               ORDER BY CASE r.method WHEN 'fixed_limit' THEN 1 WHEN 'cusum' THEN 2 WHEN 'ewma' THEN 3 ELSE 4 END,
+                        m.is_active DESC, j.judgment_id""",
+            (base['coil_id'], base['domain'], base['stand'])).fetchall()
+    items = [{'method': METHOD_KEY.get(r['method'], r['method']), 'rule_version': r['rule_version'],
+              'model_name': r['model_name'], 'judgment_id': r['judgment_id'], 'decision': r['decision'],
+              'score': r['score'], 'prob': r['prob'], 'threshold': r['threshold'],
+              'alarm': r['decision'] == 'inspect',          # tcm.feed_alarms와 같은 기준: 점검이면 경보
+              'is_active': r['is_active']} for r in rows]
+    return {'judgment_id': judgment_id, 'domain': base['domain'], 'stand': base['stand'], 'items': items}
+
+
+# ---------- 승인 이력 ----------
+@app.get('/api/approvals/history', tags=['승인'], summary='교체 요청 승인·반려 이력 (반장·관리자, 최신순)')
+def approvals_history(limit: int = Query(100, ge=1, le=500),
+                      before: Optional[int] = Query(None, description='다음 페이지: 직전 응답의 next_before'),
+                      user: dict = Depends(current_user)):
+    with db() as conn:
+        require_permission(conn, user, 'approval.decide', 'report.view')
+        rows = conn.execute(
+            """SELECT p.approval_id, a.action_id, a.alarm_id, al.domain, al.group_key, al.stand,
+                      ru.username AS requested_by, a.created_at AS requested_at, a.memo AS request_memo,
+                      p.result AS decision, pu.username AS decided_by, p.decided_at, p.reason
+               FROM tcm.approval p
+               JOIN tcm.action a USING (action_id)
+               JOIN tcm.alarm al ON al.alarm_id = a.alarm_id
+               JOIN tcm.app_user ru ON ru.user_id = a.user_id
+               JOIN tcm.app_user pu ON pu.user_id = p.approver_id
+               WHERE NOT al.is_test
+                 AND (%(domains)s::text[] IS NULL OR al.domain = ANY(%(domains)s::text[]))
+                 AND (%(before)s::bigint IS NULL OR p.approval_id < %(before)s::bigint)
+               ORDER BY p.approval_id DESC LIMIT %(limit)s""",
+            {'domains': domain_filter(user), 'before': before, 'limit': limit}).fetchall()
+    return {'items': rows, 'next_before': rows[-1]['approval_id'] if len(rows) == limit else None}
+
+
+# ---------- 계정 관리 (시스템 관리자: user.manage) ----------
+ROLES = ('operator', 'engineer', 'lead', 'manager', 'admin', 'viewer')
+SCOPES = ('all', 'workroll', 'bearing', 'electrical', 'reduction')
+USERNAME_RE = re.compile(r'^[A-Za-z0-9_.-]{3,32}$')
+
+USER_SQL = """
+SELECT u.user_id, u.username, u.role, u.is_active AS active, u.must_change_password, u.created_at,
+       coalesce(array_agg(s.domain ORDER BY s.domain) FILTER (WHERE s.domain IS NOT NULL), '{}') AS domains
+FROM tcm.app_user u LEFT JOIN tcm.user_scope s USING (user_id)
+"""
+
+
+def user_out(r: dict) -> dict:
+    return {**r, 'domains': list(r['domains']), 'last_login': None}   # 로그인 시각은 아직 저장하지 않음
+
+
+def clean_domains(domains: list) -> list:
+    picked = list(dict.fromkeys(domains))
+    if not picked:
+        raise ApiError(400, 'invalid_input', '담당 분야를 하나 이상 고르세요 (전 분야는 all)')
+    bad = [d for d in picked if d not in SCOPES]
+    if bad:
+        raise ApiError(400, 'invalid_input', f'없는 분야입니다: {", ".join(bad)}')
+    return ['all'] if 'all' in picked else picked
+
+
+def temp_password(n: int = 10) -> str:
+    alphabet = string.ascii_letters + string.digits          # 영문·숫자만 (.env 규칙과 같게)
+    while True:
+        pw = ''.join(secrets.choice(alphabet) for _ in range(n))
+        if any(c.isdigit() for c in pw) and any(c.isalpha() for c in pw):
+            return pw
+
+
+def get_user(conn, user_id: int) -> dict:
+    r = conn.execute(USER_SQL + ' WHERE u.user_id = %s GROUP BY u.user_id', (user_id,)).fetchone()
+    if not r:
+        raise ApiError(404, 'not_found', '없는 계정입니다')
+    return r
+
+
+class UserIn(BaseModel):
+    username: str = Field(min_length=3, max_length=32)
+    role: Literal['operator', 'engineer', 'lead', 'manager', 'admin', 'viewer']
+    domains: list[str] = Field(default_factory=list)
+    password: str = Field(min_length=8, max_length=200)
+
+
+class UserPatch(BaseModel):
+    role: Optional[Literal['operator', 'engineer', 'lead', 'manager', 'admin', 'viewer']] = None
+    domains: Optional[list[str]] = None
+    active: Optional[bool] = None
+
+
+@app.get('/api/users', tags=['계정'], summary='계정 목록 (시스템 관리자)')
+def users_list(user: dict = Depends(current_user)):
+    with db() as conn:
+        require_permission(conn, user, 'user.manage')
+        rows = conn.execute(USER_SQL + ' GROUP BY u.user_id ORDER BY u.user_id').fetchall()
+    return {'items': [user_out(r) for r in rows]}
+
+
+@app.post('/api/users', status_code=201, tags=['계정'], summary='계정 추가 (시스템 관리자)')
+def users_create(body: UserIn, user: dict = Depends(current_user)):
+    if not USERNAME_RE.match(body.username):
+        raise ApiError(400, 'invalid_input', '아이디는 영문·숫자·_ . - 3~32자')
+    domains = clean_domains(body.domains)
+    try:
+        with db() as conn:
+            require_permission(conn, user, 'user.manage')
+            uid = conn.execute(
+                """INSERT INTO tcm.app_user (username, password_hash, role, must_change_password)
+                   VALUES (%s, crypt(%s, gen_salt('bf', 12)), %s, true) RETURNING user_id""",
+                (body.username, body.password, body.role)).fetchone()['user_id']
+            for d in domains:
+                conn.execute('INSERT INTO tcm.user_scope (user_id, domain) VALUES (%s, %s)', (uid, d))
+            return user_out(get_user(conn, uid))
+    except psycopg.errors.UniqueViolation:
+        raise ApiError(409, 'duplicate', '이미 있는 아이디입니다')
+    except psycopg.Error as e:
+        raise db_error(e)
+
+
+@app.patch('/api/users/{user_id}', tags=['계정'], summary='역할·담당 분야·사용 여부 변경 (시스템 관리자)')
+def users_update(user_id: int, body: UserPatch, user: dict = Depends(current_user)):
+    domains = None if body.domains is None else clean_domains(body.domains)
+    try:
+        with db() as conn:
+            require_permission(conn, user, 'user.manage')
+            target = get_user(conn, user_id)
+            if user_id == user['user_id'] and (body.active is False or (body.role and body.role != target['role'])):
+                raise ApiError(409, 'rule_violation', '내 계정의 역할 변경·사용 중지는 다른 관리자가 해야 합니다')
+            if body.role is not None or body.active is not None:
+                conn.execute(
+                    """UPDATE tcm.app_user SET role = coalesce(%s, role), is_active = coalesce(%s, is_active)
+                       WHERE user_id = %s""", (body.role, body.active, user_id))
+            if domains is not None:
+                conn.execute('DELETE FROM tcm.user_scope WHERE user_id = %s', (user_id,))
+                for d in domains:
+                    conn.execute('INSERT INTO tcm.user_scope (user_id, domain) VALUES (%s, %s)', (user_id, d))
+            return user_out(get_user(conn, user_id))
+    except psycopg.Error as e:
+        raise db_error(e)
+
+
+@app.post('/api/users/{user_id}/reset-password', tags=['계정'],
+          summary='비밀번호 초기화: 임시 비밀번호를 한 번만 돌려주고, 다음 로그인 때 바꾸게 한다')
+def users_reset_password(user_id: int, user: dict = Depends(current_user)):
+    pw = temp_password()
+    with db() as conn:
+        require_permission(conn, user, 'user.manage')
+        target = get_user(conn, user_id)
+        conn.execute("""UPDATE tcm.app_user SET password_hash = crypt(%s, gen_salt('bf', 12)), must_change_password = true
+                        WHERE user_id = %s""", (pw, user_id))
+    return {'user_id': user_id, 'username': target['username'], 'temp_password': pw}
+
+
+class PasswordIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=200)
+    new_password: str = Field(min_length=8, max_length=200)
+
+
+@app.post('/api/auth/password', tags=['인증'], summary='내 비밀번호 변경 (임시 비밀번호를 받은 뒤 등)')
+def change_password(body: PasswordIn, user: dict = Depends(current_user)):
+    if body.current_password == body.new_password:
+        raise ApiError(400, 'invalid_input', '새 비밀번호가 지금 비밀번호와 같습니다')
+    with db() as conn:
+        ok = conn.execute("""UPDATE tcm.app_user SET password_hash = crypt(%s, gen_salt('bf', 12)), must_change_password = false
+                             WHERE user_id = %s AND is_active AND password_hash = crypt(%s, password_hash)
+                             RETURNING user_id""", (body.new_password, user['user_id'], body.current_password)).fetchone()
+    if not ok:
+        raise ApiError(400, 'invalid_input', '지금 비밀번호가 틀렸습니다')
+    return {'ok': True}
