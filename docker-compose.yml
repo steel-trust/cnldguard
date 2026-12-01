@@ -32,6 +32,24 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      init:
+        condition: service_completed_successfully
+
+  # 데모 초기화: 파일 5 내려받기·적재 + 판정 결과 적재 후 종료 (이미 있으면 건너뜀)
+  init:
+    build: ./demo
+    entrypoint: ["bash", "/demo/init.sh"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./demo:/demo:ro
+      - ./scripts:/scripts:ro
+      - ./data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
 
   web:
     build: ./web

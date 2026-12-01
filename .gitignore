@@ -7,6 +7,7 @@
 data/*
 !data/.gitkeep
 *.csv
+!demo/db_export/*.csv
 *.parquet
 out/
 
