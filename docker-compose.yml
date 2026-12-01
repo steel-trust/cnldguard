@@ -33,5 +33,12 @@ services:
       db:
         condition: service_healthy
 
+  web:
+    build: ./web
+    ports:
+      - "8080:80"            # 브라우저: http://localhost:8080 (같은 네트워크의 다른 PC는 http://<이 PC IP>:8080)
+    depends_on:
+      - api
+
 volumes:
   pgdata:
