@@ -134,3 +134,37 @@ def test_replay_rejects_bad_input(rp, cmd, value, row):
     with pytest.raises(main.ApiError) as e:
         rp.command(cmd, value, row)
     assert e.value.status == 400
+
+
+# ---------- 남은 코일 수(RUL) · 계정 관리 도우미 ----------
+def test_rul_matches_db_formula():
+    """tcm.roll_status_asof와 같은 식: (120 - 6.5) / (6.5 / 13) = 227"""
+    assert main.rul_coils(14, 6.5) == 227
+
+
+def test_rul_unknown_on_first_coil_or_zero_mileage():
+    assert main.rul_coils(1, 0.0) is None
+    assert main.rul_coils(5, 0.0) is None
+    assert main.rul_coils(None, 3.0) is None
+
+
+def test_rul_never_negative():
+    assert main.rul_coils(10, 120.0) == 0
+
+
+def test_clean_domains_all_wins_and_dedupes():
+    assert main.clean_domains(['workroll', 'all']) == ['all']
+    assert main.clean_domains(['bearing', 'bearing', 'electrical']) == ['bearing', 'electrical']
+
+
+def test_clean_domains_rejects_empty_and_unknown():
+    with pytest.raises(main.ApiError):
+        main.clean_domains([])
+    with pytest.raises(main.ApiError):
+        main.clean_domains(['roll'])
+
+
+def test_temp_password_is_alnum_with_letter_and_digit():
+    pw = main.temp_password()
+    assert len(pw) == 10 and pw.isalnum()
+    assert any(c.isdigit() for c in pw) and any(c.isalpha() for c in pw)
