@@ -1,8 +1,9 @@
 name: ci
 
+# PR이 올라오면(어느 브랜치로 가든) 검사한다. Actions 탭에서 손으로도 돌릴 수 있다
 on:
   pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 jobs:
   check:
@@ -31,3 +32,14 @@ jobs:
             echo "정답 라벨 컬럼 이름이 코드에 있어요"
             exit 1
           fi
+
+  tests:
+    # 일회용 테스트 DB를 띄워 단위·DB·API 테스트를 돌린다 (scripts/run_tests.sh와 같은 방법)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 코드 받아오기
+        uses: actions/checkout@v4
+
+      - name: 테스트 실행
+        run: bash scripts/run_tests.sh
