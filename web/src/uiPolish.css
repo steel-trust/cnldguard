@@ -1,0 +1,67 @@
+/* SteelTrust UI polish: brand consistency and light-mode header hover feedback. */
+
+/* Match the login/workspace brand mark to the SteelTrust emblem used in the dashboard header. */
+.login-brand .brandmark {
+  width: 52px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 52px;
+  padding: 0;
+  background: transparent;
+}
+
+.login-brand .steeltrust-logo {
+  display: block;
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
+}
+
+/* Smooth, consistent hover/focus transitions for the header controls. */
+.global-header .cg-alarm-bell,
+.global-header .theme-toggle,
+.global-header .header-logout {
+  transition:
+    background-color .18s ease,
+    background-image .18s ease,
+    border-color .18s ease,
+    color .18s ease,
+    box-shadow .18s ease,
+    transform .18s ease;
+}
+
+/* The dark theme already has its mint hover treatment. Give the light theme the same
+   visual feedback with a pale mint surface and a restrained outer glow. */
+[data-theme="light"] .global-header .cg-alarm-bell:hover,
+[data-theme="light"] .global-header .theme-toggle:hover,
+[data-theme="light"] .global-header .header-logout:hover,
+[data-theme="light"] .global-header .cg-alarm-bell:focus-visible,
+[data-theme="light"] .global-header .theme-toggle:focus-visible,
+[data-theme="light"] .global-header .header-logout:focus-visible {
+  background: linear-gradient(180deg, #ffffff 0%, #e8faf6 100%);
+  border-color: #55cbbb;
+  color: #087e73;
+  box-shadow:
+    0 0 0 3px rgba(71, 226, 202, .14),
+    0 8px 22px rgba(18, 143, 130, .17),
+    inset 0 1px 0 rgba(255, 255, 255, .95);
+  transform: translateY(-1px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .global-header .cg-alarm-bell,
+  .global-header .theme-toggle,
+  .global-header .header-logout {
+    transition: none;
+  }
+  [data-theme="light"] .global-header .cg-alarm-bell:hover,
+  [data-theme="light"] .global-header .theme-toggle:hover,
+  [data-theme="light"] .global-header .header-logout:hover,
+  [data-theme="light"] .global-header .cg-alarm-bell:focus-visible,
+  [data-theme="light"] .global-header .theme-toggle:focus-visible,
+  [data-theme="light"] .global-header .header-logout:focus-visible {
+    transform: none;
+  }
+}

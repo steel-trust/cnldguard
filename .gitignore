@@ -1,5 +1,7 @@
 # 비밀 — 절대 커밋하지 않는다
 .env
+.env.local
+.env.*.local
 
 # 데이터 — 드라이브로 공유 (README 참고)
 data/*
@@ -16,9 +18,15 @@ __pycache__/
 # 프론트
 node_modules/
 dist/
+web/android/
+web/ios/
+*.log
 
 # OS / 편집기
 .DS_Store
 .vscode/
 .pytest_cache/
 .coverage
+
+# 내 PC에서만 쓰는 설정 (예: 포트 바꾸기)
+docker-compose.override.yml

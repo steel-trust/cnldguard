@@ -16,14 +16,39 @@
 | `docs/` | 기획·명세 문서 | PM |
 | `data/` | **git에 올리지 않음.** 공유 드라이브에서 받아 넣는다 | — |
 
-## 실행
+## 실행 (clone → 화면까지 한 번에)
 
-1. `cp .env.example .env` 후 비밀번호를 채운다 (영문·숫자만).
-2. `docker compose up -d`
-3. 상태 확인: `docker compose ps` 에서 db가 `healthy` 이면 준비 완료.
-4. DB 접속: `docker compose exec db psql -U coldguard -d coldguard`
+준비물: Docker Desktop, bash(WSL·Git Bash·macOS 터미널), 공유 드라이브의 **파일 5 CSV**와 데이터팀 **`db_export` 폴더**
+
+```bash
+git clone https://github.com/steel-trust/cnldguard.git
+cd cnldguard
+cp .env.example .env                 # 비밀번호 채우기 (영문·숫자만)
+docker compose up -d --build         # db + api + web(대시보드)
+docker compose ps                    # db: healthy, api·web: Up
+
+# 데이터 적재 (처음 한 번)
+bash scripts/load_tcm.sh 5 <파일5.csv 경로>
+bash scripts/load_judgment.sh <db_export 폴더 경로>
+```
+
+- 대시보드: **http://localhost:8080** (같은 네트워크의 다른 PC는 `http://<이 PC IP>:8080`)
+- 로그인: 시연 계정(`operator01`, `workroll01`, `workroll_lead`, `manager01`, `admin01` …) + `.env`의 `SEED_USER_PASSWORD`
+- API 문서: http://localhost:8000/api/docs · DB 접속: `docker compose exec db psql -U coldguard -d coldguard`
+- 5432 포트가 이미 쓰이는 PC(로컬 PostgreSQL)는 `docker-compose.yml`의 db 포트를 `127.0.0.1:5433:5432`로 바꿔 띄운다 (커밋하지 않음)
 
 끄기: `docker compose down` (데이터 유지) / `docker compose down -v` (DB 초기화)
+
+### 화면만 고치며 개발할 때 (web/)
+
+```bash
+cd web
+npm install
+cp .env.example .env.local           # 다른 PC의 API를 쓰면 VITE_API_TARGET=http://<API PC IP>:8000
+npm run dev                          # http://localhost:5173 (저장하면 바로 반영)
+```
+
+화면을 고친 뒤 `docker compose up -d --build web` 하면 8080 화면에도 반영된다.
 
 > 스키마는 데이터팀의 컬럼명 확정 후 `db/01_schema.sql` 로 추가한다. `db/` 의 SQL은 **DB를 처음 만들 때만** 실행되므로, 스키마를 바꾼 뒤에는 `docker compose down -v` 로 초기화하고 다시 올린다.
 
