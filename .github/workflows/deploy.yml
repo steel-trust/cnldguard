@@ -1,0 +1,62 @@
+name: deploy
+
+# main에 합쳐지면 AWS 서버에 새 버전을 올린다 (CD)
+# 서버가 준비되기 전에는 Secrets가 비어 있어서 '건너뜀'으로 끝난다
+#
+# 레포 Settings → Secrets and variables → Actions 에 등록할 값
+#   DEPLOY_HOST     서버 주소 (고정 IP)
+#   DEPLOY_USER     접속 계정 (예: ubuntu)
+#   DEPLOY_SSH_KEY  배포 전용 SSH 개인키 (서버 ~/.ssh/authorized_keys 에 공개키 등록)
+#
+# 지키는 것
+#   - 서버의 .env 와 DB 볼륨은 건드리지 않는다 (down -v 금지)
+#   - 테스트는 PR 단계(ci.yml)에서 통과한 것만 main에 들어온다 (main 보호 규칙)
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: 서버 정보 확인
+        id: ready
+        run: |
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "서버 Secrets가 아직 없어서 배포를 건너뜁니다"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 접속 키 준비
+        if: steps.ready.outputs.go == 'true'
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: 서버에 배포
+        if: steps.ready.outputs.go == 'true'
+        run: |
+          ssh -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" 'set -e
+            cd ~/cnldguard
+            git fetch origin main
+            git reset --hard origin/main
+            docker compose up -d --build
+            for i in $(seq 1 30); do
+              if curl -fsS localhost:8000/api/health >/dev/null; then echo "배포 완료: health ok"; exit 0; fi
+              sleep 2
+            done
+            echo "health 확인 실패"; docker compose logs api --tail 50; exit 1'
