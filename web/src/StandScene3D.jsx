@@ -1,21 +1,41 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Maximize2, Minus, Plus } from 'lucide-react';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 const STATUS_NAME = { normal: '라벨 정상', pending: '수신 대기', warning: '라벨 이상' };
-const STATUS_COLOR = { normal: 0x43dfc5, pending: 0xf4bf65, warning: 0xff687d };
+const STATUS_COLOR = { normal: 0x1fb89a, pending: 0xe8a325, warning: 0xe5484d };
+
+// 압연 라인 배치 (x 좌표). 스탠드 간격을 넓혀 롤과 사이 레일(롤러 테이블)이 잘 보이게 한다.
+const STAND_X = [-16, -8, 0, 8, 16];
+const PAYOFF_X = -25.5;
+const RECOILER_X = 25.5;
+const PASS_LINE = 3.0;          // 스트립(판재)이 지나가는 높이
+const WORK_R = 0.56;            // 작업롤 반지름
+const BACKUP_R = 0.88;          // 보강롤 반지름
+const ROLL_LEN = 3.6;           // 롤 몸통 길이 (z)
+const HOUSING_Z = 2.15;         // 조작측(+)·구동측(-) 하우징 위치
+const STRIP_W = 2.5;
+
+// 탠덤 압연기는 뒤 스탠드로 갈수록 판이 얇아져 속도가 빨라진다 (시각 표현용 비율).
+const SPEED_RATIO = [1, 1.18, 1.38, 1.58, 1.78];
+const BASE_SURFACE_SPEED = 1.15; // 재생 1배속일 때 S1 롤 표면 속도 (화면 단위/초)
 
 /**
  * SteelTrust 5-Stand tandem cold rolling mill digital twin.
  * Geometry and animation are visual representations for monitoring UI;
  * they are not a dimensionally accurate engineering model or calibrated RPM simulation.
+ *
+ * playSpeed: 재생 배속. 스탠드별 speed 값이 없으면 이 배속으로 롤·레일·코일을 돌린다.
  */
-export default function StandScene3D({ stands = [], selected, onSelect, running = false, connected = false }) {
+export default function StandScene3D({ stands = [], selected, onSelect, onOpen, running = false, connected = false, playSpeed = 1 }) {
   const mount = useRef(null);
   const api = useRef({});
   const popover = useRef(null);
   const [hover, setHover] = useState(null);
   const [tooltip, setTooltip] = useState({ x: 0, y: 0 });
   const [error, setError] = useState(false);
+  const [zoom, setZoom] = useState(1);
 
   useEffect(() => {
     const host = mount.current;
@@ -32,30 +52,63 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.7));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.24;
+    renderer.toneMappingExposure = 1.05;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.setClearColor(0x000000, 0);
+    renderer.setClearColor(0xffffff, 0); // 배경은 CSS(흰색)가 담당
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    // STEELTRUST_INDUSTRIAL_UI_V2: preserve transparent renderer and existing factory geometry.
     scene.background = null;
-    scene.fog = new THREE.Fog(0x0b1d2b, 48, 94);
+    // 금속(크롬 롤·강철 코일)이 검게 보이지 않도록 스튜디오 반사 환경을 입힌다
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envTarget.texture;
+    scene.environmentIntensity = 0.85;
+    pmrem.dispose();
 
-    const camera = new THREE.OrthographicCamera(-43, 43, 18.5, -18.5, 0.1, 180);
-    // Frame the rolling line itself (pay-off reel → S1~S5 → recoiler, incl. nameplates),
-    // not the whole hall. The frustum is fitted to this box for any stage aspect ratio.
-    const FIT_BOX = new THREE.Box3(new THREE.Vector3(-20.4, -0.2, -4.9), new THREE.Vector3(20.4, 7.7, 3.4));
-    const FIT_PADDING = 1.07; // 1.0 = touching the stage edges
-    const fitCorners = [];
-    for (const x of [FIT_BOX.min.x, FIT_BOX.max.x]) for (const y of [FIT_BOX.min.y, FIT_BOX.max.y]) for (const z of [FIT_BOX.min.z, FIT_BOX.max.z]) fitCorners.push(new THREE.Vector3(x, y, z));
-    const setView = (aspect = 2.2) => {
-      camera.position.set(6.5, 13.5, 49);
-      camera.lookAt(0, 3.1, 0);
+    // 비스듬한 위쪽 시점: 스탠드 사이 공간으로 롤 몸통과 레일이 보이도록 한다.
+    const camera = new THREE.OrthographicCamera(-43, 43, 18.5, -18.5, 0.1, 220);
+    // 화면 맞춤 범위: 넓은 화면은 코일까지 라인 전체, 좁은 화면은 S1~S5 중심으로 크게
+    const FIT_FULL = new THREE.Box3(new THREE.Vector3(-27.8, -0.2, -5.4), new THREE.Vector3(27.8, 8.0, 3.6));
+    const FIT_STANDS = new THREE.Box3(new THREE.Vector3(-19.6, -0.2, -5.4), new THREE.Vector3(19.6, 8.0, 3.6));
+    const FIT_PADDING = 1.03;
+    const cornersOf = (box) => {
+      const list = [];
+      for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) list.push(new THREE.Vector3(x, y, z));
+      return list;
+    };
+    const fitFull = cornersOf(FIT_FULL);
+    const fitStands = cornersOf(FIT_STANDS);
+    const view = { aspect: 2.2, zoom: 1, panX: 0, panY: 0, base: null };
+    const ZOOM_MIN = 0.7; // 100% 아래로 줄이면 코일까지 라인 전체가 보인다
+    const ZOOM_MAX = 3.5;
+    const applyView = () => {
+      const b = view.base;
+      if (!b) return;
+      const w = b.width / view.zoom;
+      const h = b.height / view.zoom;
+      // 확대한 만큼만 이동 가능 (빈 공간으로 벗어나지 않게)
+      const maxX = (b.width - w) / 2 + b.width * 0.08;
+      const maxY = (b.height - h) / 2 + b.height * 0.08;
+      view.panX = view.zoom <= 1 ? 0 : Math.max(-maxX, Math.min(maxX, view.panX));
+      view.panY = view.zoom <= 1 ? 0 : Math.max(-maxY, Math.min(maxY, view.panY));
+      const cx = b.cx + view.panX;
+      const cy = b.cy + view.panY;
+      camera.left = cx - w / 2;
+      camera.right = cx + w / 2;
+      camera.top = cy + h / 2;
+      camera.bottom = cy - h / 2;
+      camera.updateProjectionMatrix();
+    };
+    const setView = (aspect = view.aspect) => {
+      view.aspect = aspect;
+      camera.position.set(9, 19, 46);
+      camera.lookAt(0, 2.6, -0.6);
       camera.updateMatrixWorld(true);
+      const corners = aspect >= 2.5 ? fitFull : fitStands;
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      fitCorners.forEach((corner) => {
+      corners.forEach((corner) => {
         const p = corner.clone().applyMatrix4(camera.matrixWorldInverse);
         minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
         minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
@@ -65,70 +118,70 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
       let height = (maxY - minY) * FIT_PADDING;
       if (width / height < safeAspect) width = height * safeAspect;
       else height = width / safeAspect;
-      const cx = (minX + maxX) / 2;
-      const cy = (minY + maxY) / 2;
-      camera.left = cx - width / 2;
-      camera.right = cx + width / 2;
-      camera.top = cy + height / 2;
-      camera.bottom = cy - height / 2;
-      camera.updateProjectionMatrix();
+      view.base = { width, height, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
+      applyView();
+    };
+    const zoomTo = (next) => {
+      view.zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, next));
+      applyView();
+      api.current.onZoom?.(view.zoom);
+    };
+    api.current.view = {
+      zoomIn: () => zoomTo(view.zoom * 1.3),
+      zoomOut: () => zoomTo(view.zoom / 1.3),
+      reset: () => { view.panX = 0; view.panY = 0; zoomTo(1); },
     };
     setView();
 
-    scene.add(new THREE.AmbientLight(0x9abbd0, 0.95));
-    const hemi = new THREE.HemisphereLight(0xb9e5ff, 0x172332, 1.45);
-    hemi.position.set(0, 22, 0);
+    // 흰 배경용 조명: 밝은 환경광 + 그림자를 만드는 주광 + 금속 반사용 보조광
+    scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+    const hemi = new THREE.HemisphereLight(0xffffff, 0xb8c4d0, 0.7);
+    hemi.position.set(0, 30, 0);
     scene.add(hemi);
-
-    const key = new THREE.DirectionalLight(0xf3fbff, 3.15);
-    key.position.set(-14, 21, 19);
+    const key = new THREE.DirectionalLight(0xffffff, 2.0);
+    key.position.set(-12, 26, 20);
     key.castShadow = true;
-    key.shadow.mapSize.set(1536, 1536);
-    key.shadow.camera.left = -28;
-    key.shadow.camera.right = 28;
+    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.camera.left = -34;
+    key.shadow.camera.right = 34;
     key.shadow.camera.top = 18;
     key.shadow.camera.bottom = -18;
-    key.shadow.bias = -0.0002;
+    key.shadow.camera.far = 80;
+    key.shadow.bias = -0.0003;
+    key.shadow.radius = 4;
     scene.add(key);
-
-    const rim = new THREE.DirectionalLight(0x59cfff, 1.85);
-    rim.position.set(5, 11, -17);
+    const rim = new THREE.DirectionalLight(0xd6e8ff, 1.2);
+    rim.position.set(14, 12, -20);
     scene.add(rim);
-    const fill = new THREE.PointLight(0x7cbfe9, 1.2, 52, 2);
-    fill.position.set(0, 8, 16);
-    scene.add(fill);
-    const leftLamp = new THREE.PointLight(0x66c8ee, 0.9, 28, 2);
-    leftLamp.position.set(-17, 8, 2);
-    scene.add(leftLamp);
-    const rightLamp = new THREE.PointLight(0x42d9c6, 0.85, 28, 2);
-    rightLamp.position.set(17, 8, -1);
-    scene.add(rightLamp);
+    const front = new THREE.DirectionalLight(0xffffff, 0.7);
+    front.position.set(4, 6, 30);
+    scene.add(front);
 
-    const physical = (color, metalness = 0.72, roughness = 0.3, extra = {}) => new THREE.MeshPhysicalMaterial({
-      color,
-      metalness,
-      roughness,
-      clearcoat: 0.72,
-      clearcoatRoughness: 0.22,
-      ...extra,
-    });
+    const metal = (color, metalness = 0.6, roughness = 0.35, extra = {}) => new THREE.MeshStandardMaterial({ color, metalness, roughness, ...extra });
 
+    // 기계설비 채색: 블루 톤 하우징 + 연마된 강철 롤 + 건메탈 베어링 + 안전 황색
     const materials = {
-      frame: physical(0x326d9e, 0.58, 0.32),
-      frameLight: physical(0x649cce, 0.65, 0.27),
-      edge: physical(0xc0d4e5, 0.78, 0.24),
-      roller: physical(0xe0edf5, 0.78, 0.19),
-      rollerDark: physical(0x8babbc, 0.77, 0.24),
-      bearing: physical(0x3c566b, 0.68, 0.34),
-      motor: physical(0x29465d, 0.62, 0.36),
-      motorCap: physical(0x91a9b8, 0.84, 0.24),
-      yellow: physical(0xe7a934, 0.48, 0.38),
-      glass: new THREE.MeshPhysicalMaterial({ color: 0x6eb8d4, metalness: 0.12, roughness: 0.12, transparent: true, opacity: 0.09, side: THREE.DoubleSide }),
-      wall: new THREE.MeshStandardMaterial({ color: 0x13283d, metalness: 0.35, roughness: 0.8 }),
-      floor: new THREE.MeshStandardMaterial({ color: 0x203a50, metalness: 0.35, roughness: 0.68 }),
-      strip: physical(0xb9d0dc, 0.92, 0.19),
-      coil: physical(0xc7d5df, 0.94, 0.2),
-      dark: physical(0x182a39, 0.55, 0.4),
+      housing: metal(0x1f5a96, 0.35, 0.45),       // 하우징(스탠드 프레임): 스틸 블루
+      housingDark: metal(0x163e6a, 0.35, 0.5),    // 상·하부 빔
+      base: metal(0x2c3e50, 0.4, 0.6),            // 베이스·솔플레이트: 다크 슬레이트
+      workRoll: metal(0xe9eef3, 1.0, 0.14),       // 작업롤: 연마 크롬
+      backupRoll: metal(0xa7b3bf, 0.95, 0.26),    // 보강롤: 강철
+      rollMark: metal(0x2a7fd4, 0.3, 0.4, { emissive: 0x0b3d75, emissiveIntensity: 0.35 }), // 회전 표시선
+      rollEnd: metal(0x1677d2, 0.45, 0.35),       // 롤 끝면 플레이트
+      rollEndMark: metal(0xffffff, 0.1, 0.4, { emissive: 0xffffff, emissiveIntensity: 0.25 }),
+      chock: metal(0x4b5866, 0.55, 0.45),         // 초크(베어링 블록): 건메탈
+      chrome: metal(0xd5dde5, 1.0, 0.18),
+      motor: metal(0x24507a, 0.45, 0.45),
+      motorCap: metal(0x8d9aa7, 0.8, 0.3),
+      yellow: metal(0xf2b705, 0.2, 0.5),
+      railBeam: metal(0x0f4c8a, 0.4, 0.4),        // 레일(롤러 테이블) 프레임: 진한 블루
+      railTop: metal(0x58a6ec, 0.5, 0.3, { emissive: 0x1b5fa3, emissiveIntensity: 0.25 }),
+      roller: metal(0xc9d3dd, 1.0, 0.2),          // 레일 롤러: 강철
+      coil: metal(0xbfc9d3, 1.0, 0.22),
+      coilEdge: metal(0x8e9aa6, 0.95, 0.3),
+      dark: metal(0x22303d, 0.5, 0.55),
+      pad: new THREE.MeshStandardMaterial({ color: 0xe9eef3, metalness: 0.0, roughness: 0.95 }),
+      padEdge: new THREE.MeshStandardMaterial({ color: 0xd2dbe4, metalness: 0.0, roughness: 0.9 }),
     };
 
     const addBox = (parent, size, position, material, options = {}) => {
@@ -140,7 +193,6 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
       parent.add(mesh);
       return mesh;
     };
-
     const addCylinderZ = (parent, radius, length, position, material, segments = 48) => {
       const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, segments), material);
       mesh.rotation.x = Math.PI / 2;
@@ -150,119 +202,180 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
       parent.add(mesh);
       return mesh;
     };
-
-    const addLine = (parent, points, color, opacity = 0.65) => {
-      const geometry = new THREE.BufferGeometry().setFromPoints(points.map(p => new THREE.Vector3(...p)));
-      const material = new THREE.LineBasicMaterial({ color, transparent: true, opacity });
-      const line = new THREE.Line(geometry, material);
-      parent.add(line);
-      return line;
+    const addCylinderY = (parent, radius, length, position, material, segments = 32) => {
+      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, segments), material);
+      mesh.position.set(...position);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      parent.add(mesh);
+      return mesh;
+    };
+    const labelSprite = (parent, text, position, scale = [2.5, 0.68]) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 300; canvas.height = 82;
+      const ctx = canvas.getContext('2d');
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(4, 4, 292, 74, 37) : ctx.rect(4, 4, 292, 74);
+      ctx.fillStyle = '#ffffff'; ctx.fill();
+      ctx.lineWidth = 4; ctx.strokeStyle = '#c9dcef'; ctx.stroke();
+      ctx.fillStyle = '#163e6a'; ctx.font = '800 32px Inter, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(text, 150, 43);
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false, toneMapped: false }));
+      sprite.position.set(...position); sprite.scale.set(scale[0], scale[1], 1); sprite.renderOrder = 15;
+      parent.add(sprite);
+      return sprite;
     };
 
     const factory = new THREE.Group();
     scene.add(factory);
 
-    // Industrial hall: floor, rear wall, glazing, roof beams and overhead lighting.
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(82, 46), materials.floor);
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.set(0, -0.12, 0);
-    floor.receiveShadow = true;
-    factory.add(floor);
+    // 바닥: 흰 배경 위에 그림자만 받는 면 + 라인 아래 연회색 패드와 안전선
+    const shadowFloor = new THREE.Mesh(new THREE.PlaneGeometry(140, 70), new THREE.ShadowMaterial({ opacity: 0.16 }));
+    shadowFloor.rotation.x = -Math.PI / 2;
+    shadowFloor.position.y = -0.02;
+    shadowFloor.receiveShadow = true;
+    factory.add(shadowFloor);
+    addBox(factory, [60, 0.14, 10.4], [0, -0.07, -0.6], materials.pad, { castShadow: false });
+    addBox(factory, [60.4, 0.1, 10.8], [0, -0.1, -0.6], materials.padEdge, { castShadow: false });
+    for (const z of [3.9, -5.1]) addBox(factory, [58, 0.02, 0.12], [0, 0.005, z], materials.yellow, { castShadow: false });
+    for (let x = -27; x <= 27; x += 3) addBox(factory, [0.9, 0.02, 0.12], [x, 0.005, 4.35], materials.yellow, { castShadow: false });
 
-    const grid = new THREE.GridHelper(76, 38, 0x3a7187, 0x25465c);
-    grid.position.y = -0.085;
-    const gridMaterials = Array.isArray(grid.material) ? grid.material : [grid.material];
-    gridMaterials.forEach(material => { material.transparent = true; material.opacity = 0.24; });
-    factory.add(grid);
+    // ---------- 레일(롤러 테이블) + 스트립 ----------
+    // 스트립이 지나가는 구간: 페이오프 → S1 → … → S5 → 리코일러. 스탠드 내부는 롤이 담당한다.
+    const STAND_HALF = 2.45;
+    const segments = [];
+    const edges = [PAYOFF_X + 1.3, ...STAND_X.flatMap(x => [x - STAND_HALF, x + STAND_HALF]), RECOILER_X - 1.3];
+    for (let k = 0; k < edges.length; k += 2) segments.push([edges[k], edges[k + 1]]);
 
-    addBox(factory, [76, 14, 0.55], [0, 7, -9], materials.wall);
-    for (let x = -34; x <= 34; x += 8.5) {
-      addBox(factory, [0.34, 13, 0.48], [x, 6.5, -8.55], materials.frame);
-      addBox(factory, [0.28, 0.28, 0.9], [x, 12.6, -8.1], materials.edge);
+    const rollerGeo = new THREE.CylinderGeometry(0.2, 0.2, STRIP_W + 0.5, 28);
+    const rollerCapGeo = new THREE.CylinderGeometry(0.1, 0.1, STRIP_W + 1.1, 12);
+    const tableRollers = []; // { mesh, seg }
+    const stripTextures = [];
+
+    // 스트립 표면 텍스처: 가로 결 + 파란 기준선 (움직임이 눈에 보이도록)
+    const stripCanvas = document.createElement('canvas');
+    stripCanvas.width = 256; stripCanvas.height = 64;
+    {
+      const ctx = stripCanvas.getContext('2d');
+      const grad = ctx.createLinearGradient(0, 0, 0, 64);
+      grad.addColorStop(0, '#d7dee5'); grad.addColorStop(0.5, '#f4f7fa'); grad.addColorStop(1, '#cfd8e1');
+      ctx.fillStyle = grad; ctx.fillRect(0, 0, 256, 64);
+      ctx.fillStyle = 'rgba(120,140,160,0.18)';
+      for (let x = 0; x < 256; x += 16) ctx.fillRect(x, 0, 2, 64);
+      ctx.fillStyle = '#2a7fd4';
+      ctx.fillRect(0, 0, 18, 64);           // 진행 표시 띠
+      ctx.fillStyle = 'rgba(42,127,212,0.35)';
+      ctx.fillRect(128, 26, 60, 12);
     }
-    for (let x = -29; x <= 29; x += 14.5) {
-      addBox(factory, [11.8, 4.1, 0.08], [x, 8.15, -8.68], materials.glass, { castShadow: false, receiveShadow: false });
-      addBox(factory, [0.1, 4.4, 0.12], [x - 5.9, 8.15, -8.55], materials.frameLight);
-      addBox(factory, [0.1, 4.4, 0.12], [x + 5.9, 8.15, -8.55], materials.frameLight);
-    }
-    addBox(factory, [78, 0.48, 0.5], [0, 12.7, -6.4], materials.frameLight);
-    addBox(factory, [78, 0.34, 0.5], [0, 10.3, -6.3], materials.frame);
-    for (let x = -32; x <= 32; x += 8) {
-      addBox(factory, [0.3, 0.3, 13], [x, 11.9, -0.2], materials.frame);
-      addBox(factory, [2.0, 0.12, 0.65], [x, 10.85, 1.2], new THREE.MeshStandardMaterial({ color: 0xbfe9f5, emissive: 0x5d9eae, emissiveIntensity: 0.5, metalness: 0.1, roughness: 0.3 }));
-    }
 
-    const safetyYellow = new THREE.MeshStandardMaterial({ color: 0xdba12d, metalness: 0.25, roughness: 0.48 });
-    addBox(factory, [40, 0.035, 0.07], [0, -0.04, 5.7], safetyYellow, { castShadow: false });
-    addBox(factory, [40, 0.035, 0.07], [0, -0.04, -5.7], safetyYellow, { castShadow: false });
-    for (let x = -18; x <= 18; x += 6) {
-      addBox(factory, [0.06, 0.025, 1.0], [x, -0.035, 6.2], safetyYellow, { castShadow: false });
-    }
+    segments.forEach(([x0, x1], seg) => {
+      const length = x1 - x0;
+      const cx = (x0 + x1) / 2;
+      // 테이블 프레임: 양쪽 레일 빔(진한 블루) + 상단 하이라이트 + 다리
+      for (const z of [-(STRIP_W / 2 + 0.42), STRIP_W / 2 + 0.42]) {
+        addBox(factory, [length, 0.42, 0.26], [cx, PASS_LINE - 0.5, z], materials.railBeam);
+        addBox(factory, [length, 0.07, 0.3], [cx, PASS_LINE - 0.26, z], materials.railTop, { castShadow: false });
+      }
+      const legs = Math.max(2, Math.round(length / 2.4) + 1);
+      for (let l = 0; l < legs; l++) {
+        const x = x0 + 0.35 + (length - 0.7) * (l / (legs - 1));
+        for (const z of [-(STRIP_W / 2 + 0.42), STRIP_W / 2 + 0.42]) addBox(factory, [0.24, PASS_LINE - 0.65, 0.24], [x, (PASS_LINE - 0.65) / 2, z], materials.base);
+        addBox(factory, [0.18, 0.18, STRIP_W + 0.84], [x, 0.55, 0], materials.base);
+      }
+      // 롤러: 0.75 간격, 회전 표시선이 붙은 강철 롤러
+      const count = Math.max(2, Math.floor((length - 0.5) / 0.75));
+      for (let r = 0; r < count; r++) {
+        const x = x0 + 0.4 + (length - 0.8) * (count === 1 ? 0.5 : r / (count - 1));
+        const pivot = new THREE.Group();
+        pivot.position.set(x, PASS_LINE - 0.25, 0);
+        const body = new THREE.Mesh(rollerGeo, materials.roller);
+        body.rotation.x = Math.PI / 2; body.castShadow = true; body.receiveShadow = true;
+        pivot.add(body);
+        const shaft = new THREE.Mesh(rollerCapGeo, materials.dark);
+        shaft.rotation.x = Math.PI / 2;
+        pivot.add(shaft);
+        addBox(pivot, [0.06, 0.07, STRIP_W + 0.52], [0, 0.18, 0], materials.rollMark, { castShadow: false });
+        factory.add(pivot);
+        tableRollers.push({ pivot, seg });
+      }
+      // 스트립
+      const texture = new THREE.CanvasTexture(stripCanvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.repeat.set(length / 2.6, 1);
+      stripTextures.push(texture);
+      const stripMat = new THREE.MeshStandardMaterial({ map: texture, metalness: 0.75, roughness: 0.25 });
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(length, 0.07, STRIP_W), stripMat);
+      strip.position.set(cx, PASS_LINE - 0.01, 0);
+      strip.receiveShadow = true;
+      factory.add(strip);
+    });
 
-    // A light transparent guard canopy frames the rolling line without obscuring the stands.
-    const guard = new THREE.Group();
-    factory.add(guard);
-    const guardMat = new THREE.MeshPhysicalMaterial({ color: 0x5c9ab7, metalness: 0.18, roughness: 0.2, transparent: true, opacity: 0.12, side: THREE.DoubleSide });
-    addBox(guard, [34.5, 0.12, 7.6], [0, 7.2, -0.3], guardMat, { castShadow: false, receiveShadow: false });
-    for (const x of [-17, 17]) {
-      addBox(guard, [0.16, 6.7, 0.16], [x, 3.8, -0.3], materials.frameLight);
-      addBox(guard, [0.16, 6.7, 0.16], [x, 3.8, 3.2], materials.frameLight);
-      addBox(guard, [0.16, 0.16, 3.7], [x, 7.1, 1.45], materials.frameLight);
-    }
-    addBox(guard, [34, 0.12, 0.14], [0, 7.1, 3.25], materials.frameLight);
-    addBox(guard, [34, 0.12, 0.14], [0, 7.1, -3.1], materials.frameLight);
+    // 스탠드 안: 판이 상·하 작업롤 사이(롤 바이트)를 지나 다음 레일로 이어진다
+    const standStripTextures = [];
+    STAND_X.forEach((x) => {
+      const length = STAND_HALF * 2;
+      const texture = new THREE.CanvasTexture(stripCanvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.repeat.set(length / 2.6, 1);
+      standStripTextures.push(texture);
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(length, 0.06, STRIP_W), new THREE.MeshStandardMaterial({ map: texture, metalness: 0.75, roughness: 0.25 }));
+      strip.position.set(x, PASS_LINE - 0.01, 0);
+      strip.receiveShadow = true;
+      factory.add(strip);
+      // 입·출측 가이드: 레일 빔이 롤 바로 앞까지 이어지도록 짧은 가이드 플레이트
+      for (const side of [-1, 1]) {
+        const gx = x + side * (STAND_HALF - 0.75);
+        for (const z of [-(STRIP_W / 2 + 0.42), STRIP_W / 2 + 0.42]) {
+          addBox(factory, [1.5, 0.3, 0.22], [gx, PASS_LINE - 0.44, z], materials.railBeam);
+          addBox(factory, [1.5, 0.06, 0.26], [gx, PASS_LINE - 0.26, z], materials.railTop, { castShadow: false });
+        }
+        addBox(factory, [1.3, 0.08, STRIP_W + 0.2], [gx, PASS_LINE - 0.1, 0], materials.dark);
+      }
+    });
 
-    // The steel strip and moving chevrons are visual flow cues, not a physical material simulation.
-    const strip = new THREE.Mesh(new THREE.BoxGeometry(35.8, 0.095, 2.35), materials.strip);
-    strip.position.set(0, 2.58, 0.15);
-    strip.castShadow = false;
-    strip.receiveShadow = true;
-    factory.add(strip);
-
-    const flowMat = new THREE.MeshStandardMaterial({ color: 0x79f5e3, emissive: 0x24a99e, emissiveIntensity: 0.7, transparent: true, opacity: 0.82, side: THREE.DoubleSide });
-    const arrowShape = new THREE.Shape();
-    arrowShape.moveTo(-0.34, -0.58);
-    arrowShape.lineTo(-0.1, -0.58);
-    arrowShape.lineTo(0.38, 0);
-    arrowShape.lineTo(-0.1, 0.58);
-    arrowShape.lineTo(-0.34, 0.58);
-    arrowShape.lineTo(0.12, 0);
-    arrowShape.closePath();
-    const arrowGeometry = new THREE.ShapeGeometry(arrowShape);
-    const stripZones = [];
-
-    // Entry and exit coils with mandrels and support cradles.
-    const addCoil = (x, label) => {
+    // ---------- 페이오프 / 리코일러 코일 ----------
+    const coils = [];
+    const addCoil = (x, label, outer) => {
       const group = new THREE.Group();
       group.position.x = x;
       factory.add(group);
-      addBox(group, [3.1, 0.42, 3.5], [0, 0.23, 0], materials.frame);
-      addBox(group, [0.45, 1.15, 2.8], [-0.92, 0.86, 0], materials.frameLight);
-      addBox(group, [0.45, 1.15, 2.8], [0.92, 0.86, 0], materials.frameLight);
-      addBox(group, [2.7, 0.16, 0.18], [0, 1.42, 0], materials.yellow);
-      const coil = new THREE.Mesh(new THREE.TorusGeometry(1.16, 0.36, 22, 88), materials.coil);
-      coil.position.set(0, 1.78, 0.35);
-      coil.castShadow = true;
-      coil.receiveShadow = true;
-      group.add(coil);
-      addCylinderZ(group, 0.43, 1.12, [0, 1.78, 0.35], materials.motorCap, 40);
-      addCylinderZ(group, 0.19, 1.2, [0, 1.78, 0.35], materials.dark, 32);
-      addBox(group, [1.2, 0.16, 0.22], [0, 0.5, 1.35], materials.yellow);
-      const canvas = document.createElement('canvas');
-      canvas.width = 256; canvas.height = 72;
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#10283a'; ctx.fillRect(0, 0, 256, 72);
-      ctx.strokeStyle = '#4d7e91'; ctx.lineWidth = 3; ctx.strokeRect(2, 2, 252, 68);
-      ctx.fillStyle = '#d8edf4'; ctx.font = 'bold 30px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(label, 128, 37);
-      const texture = new THREE.CanvasTexture(canvas);
-      texture.colorSpace = THREE.SRGBColorSpace;
-      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false }));
-      sprite.position.set(0, 3.15, 0.3); sprite.scale.set(2.1, 0.6, 1); group.add(sprite);
+      const cy = PASS_LINE - outer;
+      addBox(group, [3.4, 0.5, 4.2], [0, 0.25, -0.6], materials.base);
+      addBox(group, [0.55, cy + 0.2, 0.7], [0, (cy + 0.2) / 2 + 0.3, -2.2], materials.housing); // 맨드릴 지지대 (구동측)
+      addBox(group, [1.4, 1.4, 1.6], [0, cy, -3.2], materials.motor);
+      addCylinderZ(group, 0.5, 0.3, [0, cy, -4.1], materials.motorCap, 32);
+      const spin = new THREE.Group();
+      spin.position.set(0, cy, 0);
+      group.add(spin);
+      // 코일: 바깥 감김(강철) + 측면 링 + 회전 표시선
+      const coilBody = new THREE.Mesh(new THREE.CylinderGeometry(outer, outer, STRIP_W, 64, 1, true), materials.coil);
+      coilBody.rotation.x = Math.PI / 2; coilBody.castShadow = true; coilBody.receiveShadow = true;
+      spin.add(coilBody);
+      for (const z of [-STRIP_W / 2, STRIP_W / 2]) {
+        const face = new THREE.Mesh(new THREE.RingGeometry(0.5, outer, 64), materials.coilEdge);
+        face.position.z = z;
+        if (z < 0) face.rotation.y = Math.PI;
+        spin.add(face);
+        for (let k = 0; k < 3; k++) {
+          const ring = new THREE.Mesh(new THREE.RingGeometry(0.62 + k * (outer - 0.62) / 3, 0.64 + k * (outer - 0.62) / 3, 64), materials.dark);
+          ring.position.z = z + (z > 0 ? 0.002 : -0.002);
+          if (z < 0) ring.rotation.y = Math.PI;
+          spin.add(ring);
+        }
+        addBox(spin, [0.16, outer - 0.5, 0.02], [0, (outer + 0.5) / 2, z + (z > 0 ? 0.01 : -0.01)], materials.rollMark, { castShadow: false });
+      }
+      addCylinderZ(spin, 0.5, STRIP_W + 2.0, [0, 0, -0.6], materials.chrome, 36); // 맨드릴
+      for (let k = 0; k < 3; k++) addBox(spin, [0.14, 0.95, 0.12], [0, 0, STRIP_W / 2 + 0.25], materials.dark, { rotation: [0, 0, (k * Math.PI) / 3] });
+      labelSprite(group, label, [0, PASS_LINE + 1.2, 0], [3.0, 0.82]);
+      coils.push({ spin, radius: outer });
     };
-    addCoil(-18.2, 'PAY-OFF');
-    addCoil(18.2, 'RECOILER');
+    addCoil(PAYOFF_X, 'PAY-OFF', 1.35);
+    addCoil(RECOILER_X, 'RECOILER', 1.15);
 
+    // ---------- 스탠드 ----------
     const rollSets = [];
     const standsGroup = [];
     const clickable = [];
@@ -271,129 +384,164 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     const nameplates = [];
     const selectionFrames = [];
 
-    const makeRoll = (group, y, radius, length, material) => {
+    // 롤 = 회전 축(pivot) + 몸통 + 회전 표시선 + 양끝 넥. pivot.rotation.z 로 돌린다.
+    const makeRoll = (group, y, radius, material, isWork) => {
       const pivot = new THREE.Group();
       pivot.position.set(0, y, 0);
       group.add(pivot);
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, 56), material);
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, ROLL_LEN, 64), material);
       body.rotation.x = Math.PI / 2;
-      body.castShadow = true;
-      body.receiveShadow = true;
+      body.castShadow = true; body.receiveShadow = true;
       pivot.add(body);
-      for (const z of [-length / 2 + 0.18, 0, length / 2 - 0.18]) {
-        const band = new THREE.Mesh(new THREE.TorusGeometry(radius + 0.012, 0.018, 7, 56), materials.rollerDark);
-        band.position.z = z;
-        pivot.add(band);
+      // 몸통 위 회전 표시선 2줄 (롤이 도는 것이 보이도록)
+      for (const a of [0, Math.PI]) {
+        const mark = addBox(pivot, [0.09, 0.05, ROLL_LEN - 0.2], [Math.sin(a) * radius, Math.cos(a) * radius, 0], materials.rollMark, { castShadow: false });
+        mark.rotation.z = -a;
       }
-      for (const dir of [-1, 1]) {
-        addCylinderZ(pivot, radius * 0.38, 0.18, [0, 0, dir * (length / 2 + 0.06)], materials.edge, 32);
-        addCylinderZ(pivot, radius * 0.2, 0.24, [0, 0, dir * (length / 2 + 0.18)], materials.dark, 28);
+      // 넥: 구동측은 하우징 안, 조작측은 하우징 앞으로 살짝 나와 롤 끝면이 보이게 한다
+      addCylinderZ(pivot, radius * 0.55, 0.5, [0, 0, -(ROLL_LEN / 2 + 0.25)], materials.chrome, 32);
+      addCylinderZ(pivot, radius * 0.6, 0.85, [0, 0, ROLL_LEN / 2 + 0.42], materials.chrome, 32);
+      // 조작측 끝면: 블루 엔드 플레이트 + 흰 회전 표시 (정면에서 회전이 보임)
+      const endZ = ROLL_LEN / 2 + 0.86;
+      addCylinderZ(pivot, radius * 0.82, 0.08, [0, 0, endZ], materials.rollEnd, 48);
+      addBox(pivot, [radius * 1.5, radius * 0.2, 0.04], [0, 0, endZ + 0.06], materials.rollEndMark, { castShadow: false });
+      addCylinderZ(pivot, radius * 0.18, 0.1, [0, 0, endZ + 0.07], materials.dark, 20);
+      if (isWork) {
+        // 구동측 스핀들 + 유니버설 조인트 (작업롤과 함께 회전)
+        addCylinderZ(pivot, 0.17, 2.4, [0, 0, -(ROLL_LEN / 2 + 1.55)], materials.chrome, 20);
+        addBox(pivot, [0.5, 0.18, 0.32], [0, 0, -(ROLL_LEN / 2 + 0.75)], materials.dark);
+        addBox(pivot, [0.18, 0.5, 0.32], [0, 0, -(ROLL_LEN / 2 + 2.75)], materials.dark);
       }
-      return pivot;
+      return { pivot, radius, isWork };
     };
 
+    const STATUS_SHORT = { normal: '정상', pending: '대기', warning: '이상' };
+    const pinMat = new THREE.MeshStandardMaterial({ color: 0x1677d2, metalness: 0.2, roughness: 0.5 });
     const makeNameplate = (index, group) => {
       const canvas = document.createElement('canvas');
-      canvas.width = 320; canvas.height = 144;
+      canvas.width = 400; canvas.height = 132;
       const ctx = canvas.getContext('2d');
       const texture = new THREE.CanvasTexture(canvas);
       texture.colorSpace = THREE.SRGBColorSpace;
-      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false, depthWrite: false }));
-      sprite.position.set(0, 6.95, 0.35);
-      sprite.scale.set(2.45, 1.1, 1);
+      texture.anisotropy = 4;
+      const labelY = TOP_Y + 1.25;
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false, depthWrite: false, toneMapped: false }));
+      sprite.position.set(0, labelY, 0);
+      sprite.scale.set(3.5, 1.155, 1);
       sprite.renderOrder = 20;
       group.add(sprite);
+      // 태그와 롤을 잇는 핀
+      const pinTop = labelY - 0.5;
+      const pinBottom = ROLL_Y[0] + BACKUP_R + 0.06;
+      addCylinderY(group, 0.035, pinTop - pinBottom, [0, (pinTop + pinBottom) / 2, 0], pinMat, 10);
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.09, 16, 12), pinMat);
+      dot.position.set(0, pinBottom, 0);
+      group.add(dot);
       let previous = '';
-      return (chosen, statusColor) => {
-        const key = `${chosen}-${statusColor}`;
+      return (chosen, statusColor, statusText) => {
+        const key = `${chosen}-${statusColor}-${statusText}`;
         if (key === previous) return;
         previous = key;
-        ctx.clearRect(0, 0, 320, 144);
+        ctx.clearRect(0, 0, 400, 132);
         const round = (x, y, w, h, r) => {
           ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
           ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r);
           ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
         };
-        round(8, 8, 304, 128, 22);
-        ctx.fillStyle = chosen ? 'rgba(7,58,78,0.98)' : 'rgba(12,29,43,0.96)'; ctx.fill();
-        ctx.strokeStyle = chosen ? '#38e0ec' : '#6b9ac2'; ctx.lineWidth = chosen ? 7 : 4; ctx.stroke();
-        ctx.fillStyle = '#effaff'; ctx.font = 'bold 68px Inter, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(`S${index + 1}`, 145, 75);
-        ctx.beginPath(); ctx.arc(270, 72, 15, 0, Math.PI * 2);
-        ctx.fillStyle = `#${statusColor.toString(16).padStart(6, '0')}`; ctx.fill();
+        const hex = `#${statusColor.toString(16).padStart(6, '0')}`;
+        // 그림자
+        round(12, 16, 376, 104, 52); ctx.fillStyle = 'rgba(22,62,106,0.16)'; ctx.fill();
+        // 본체
+        round(8, 8, 376, 104, 52);
+        ctx.fillStyle = chosen ? '#1677d2' : '#ffffff'; ctx.fill();
+        ctx.lineWidth = chosen ? 0 : 4; ctx.strokeStyle = '#c9dcef'; if (!chosen) ctx.stroke();
+        // 상태 점
+        ctx.beginPath(); ctx.arc(64, 60, 20, 0, Math.PI * 2); ctx.fillStyle = hex; ctx.fill();
+        ctx.lineWidth = 5; ctx.strokeStyle = chosen ? '#ffffff' : `${hex}55`; ctx.stroke();
+        // S 번호
+        ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+        ctx.fillStyle = chosen ? '#ffffff' : '#163e6a'; ctx.font = '800 60px Inter, "Pretendard", sans-serif';
+        ctx.fillText(`S${index + 1}`, 104, 63);
+        // 구분선 + 상태 글자
+        ctx.fillStyle = chosen ? 'rgba(255,255,255,0.45)' : '#d6e3f0'; ctx.fillRect(214, 34, 3, 52);
+        ctx.fillStyle = chosen ? '#ffffff' : hex; ctx.font = '700 42px "Pretendard", "Malgun Gothic", sans-serif';
+        ctx.fillText(statusText, 240, 63);
         texture.needsUpdate = true;
       };
     };
 
-    const standXs = [-11, -5.5, 0, 5.5, 11];
+    // 4단 압연기: 상부 보강롤 / 상부 작업롤 / 하부 작업롤 / 하부 보강롤
+    const ROLL_Y = [
+      PASS_LINE + 0.05 + WORK_R * 2 + BACKUP_R,
+      PASS_LINE + 0.05 + WORK_R,
+      PASS_LINE - 0.05 - WORK_R,
+      PASS_LINE - 0.05 - WORK_R * 2 - BACKUP_R,
+    ];
+    const TOP_Y = ROLL_Y[0] + BACKUP_R + 0.35;
+
     for (let i = 0; i < 5; i++) {
       const group = new THREE.Group();
-      group.position.set(standXs[i], 0, 0);
+      group.position.set(STAND_X[i], 0, 0);
       group.userData.standIndex = i;
 
-      // Heavy mill housing, base frame, columns and cross-head.
-      addBox(group, [4.65, 0.48, 5.15], [0, 0.28, 0], materials.frame);
-      addBox(group, [4.15, 0.22, 4.55], [0, 0.58, 0], materials.edge);
-      addBox(group, [0.72, 5.25, 4.55], [-1.78, 3.1, 0], materials.frame);
-      addBox(group, [0.72, 5.25, 4.55], [1.78, 3.1, 0], materials.frame);
-      addBox(group, [4.35, 0.78, 4.75], [0, 5.85, 0], materials.frameLight);
-      addBox(group, [4.15, 0.22, 4.5], [0, 6.34, 0], materials.edge);
-      addBox(group, [4.2, 0.3, 4.6], [0, 0.92, 0], materials.bearing);
+      // 베이스(솔플레이트)
+      addBox(group, [5.0, 0.36, 6.0], [0, 0.18, -0.3], materials.base);
 
-      // Four-roll arrangement: backup roll / work roll / work roll / backup roll.
-      const rollY = [4.55, 3.35, 2.08, 0.92];
-      const rollR = [0.84, 0.55, 0.55, 0.84];
-      const rollM = [materials.rollerDark, materials.roller, materials.roller, materials.rollerDark];
-      rollSets.push(rollY.map((y, j) => makeRoll(group, y, rollR[j], 3.75, rollM[j])));
+      // 하우징 기둥·상부 틀 없이 롤 스택만 드러나는 오픈 구조: 하부 빔 + 초크 + 롤
+      for (const z of [HOUSING_Z, -HOUSING_Z]) {
+        addBox(group, [4.42, 0.45, 0.8], [0, 0.55, z], materials.housingDark);
+        // 초크(베어링 블록): 구동측은 통 블록, 조작측은 좌우로 나눈 블록이라 롤 끝면이 보인다
+        ROLL_Y.forEach((y, j) => {
+          const r = j === 0 || j === 3 ? BACKUP_R : WORK_R;
+          if (z < 0) addBox(group, [2.9, r * 1.55, 0.62], [0, y, z], materials.chock);
+          else for (const sx of [-1, 1]) addBox(group, [0.42, r * 1.45, 0.62], [sx * (r * 0.62 + 0.42), y, z], materials.chock);
+        });
+      }
 
-      // Bearing blocks and retainers at both roll ends.
-      rollY.forEach((y, j) => {
-        for (const z of [-2.0, 2.0]) {
-          addBox(group, [1.0, 0.86, 0.55], [0, y, z], materials.bearing);
-          addBox(group, [0.56, 0.46, 0.16], [0, y, z + Math.sign(z) * 0.3], materials.edge);
-          const bolt = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 10), materials.motorCap);
-          bolt.position.set(-0.28, y, z + Math.sign(z) * 0.39);
-          group.add(bolt);
-        }
-      });
+      // 롤
+      const rollR = [BACKUP_R, WORK_R, WORK_R, BACKUP_R];
+      const rollM = [materials.backupRoll, materials.workRoll, materials.workRoll, materials.backupRoll];
+      rollSets.push(ROLL_Y.map((y, j) => makeRoll(group, y, rollR[j], rollM[j], j === 1 || j === 2)));
 
-      // Drive-side gearbox and motor, deliberately offset behind the stand.
-      addBox(group, [1.25, 1.45, 1.75], [2.55, 2.95, -2.65], materials.motor);
-      addBox(group, [0.95, 0.85, 1.05], [2.55, 4.15, -2.5], materials.frameLight);
-      addCylinderZ(group, 0.53, 1.45, [2.55, 2.95, -3.75], materials.motor, 40);
-      addCylinderZ(group, 0.27, 0.16, [2.55, 2.95, -4.53], materials.motorCap, 32);
-      addBox(group, [0.16, 2.6, 0.18], [-2.28, 2.65, 2.15], materials.yellow);
-      addBox(group, [0.16, 2.6, 0.18], [2.28, 2.65, 2.15], materials.yellow);
-      addBox(group, [4.5, 0.13, 0.13], [0, 1.25, 2.18], materials.yellow);
+      // 구동측 피니언 스탠드 + 모터
+      addBox(group, [1.8, 2.3, 1.3], [0, PASS_LINE, -5.0], materials.motor);
+      addBox(group, [1.95, 0.25, 1.45], [0, PASS_LINE + 1.25, -5.0], materials.motorCap);
+      addBox(group, [2.0, 0.5, 1.5], [0, 0.25, -5.0], materials.base);
 
-      // Status light and selection halo.
-      const indicatorMat = new THREE.MeshStandardMaterial({ color: 0x43dfc5, emissive: 0x43dfc5, emissiveIntensity: 0.8 });
-      const indicator = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.13, 0.14), indicatorMat);
-      indicator.position.set(0, 6.52, 2.16);
+      // 조작측 바닥 안전 구역 표시 (롤을 가리지 않도록 펜스 대신 바닥 라인)
+      addBox(group, [4.8, 0.02, 0.14], [0, 0.01, 3.05], materials.yellow, { castShadow: false });
+
+      // 상태 표시등
+      const indicatorMat = new THREE.MeshStandardMaterial({ color: STATUS_COLOR.pending, emissive: STATUS_COLOR.pending, emissiveIntensity: 0.8 });
+      // 조작측 하부 빔 앞면의 LED 상태 바
+      const indicator = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.16, 0.06), indicatorMat);
+      indicator.position.set(0, 0.58, HOUSING_Z + 0.42);
       group.add(indicator);
       indicatorMats.push(indicatorMat);
 
-      const haloMat = new THREE.MeshStandardMaterial({ color: 0x43dfc5, emissive: 0x43dfc5, emissiveIntensity: 0.5, transparent: true, opacity: 0.2, side: THREE.DoubleSide });
-      const halo = new THREE.Mesh(new THREE.RingGeometry(2.15, 2.32, 72), haloMat);
+      // 선택 표시: 바닥 링 + 외곽선 박스
+      const haloMat = new THREE.MeshStandardMaterial({ color: 0x2a7fd4, emissive: 0x2a7fd4, emissiveIntensity: 0.5, transparent: true, opacity: 0.2, side: THREE.DoubleSide });
+      const halo = new THREE.Mesh(new THREE.RingGeometry(3.3, 3.55, 72), haloMat);
       halo.rotation.x = -Math.PI / 2;
-      halo.position.y = 0.055;
+      halo.position.set(0, 0.03, -0.3);
       group.add(halo);
       highlightMats.push(haloMat);
 
+      const frameH = TOP_Y + 0.1;
       const selection = new THREE.LineSegments(
-        new THREE.EdgesGeometry(new THREE.BoxGeometry(5.05, 6.9, 5.45)),
-        new THREE.LineBasicMaterial({ color: 0x38e0ec, transparent: true, opacity: 0.98 })
+        new THREE.EdgesGeometry(new THREE.BoxGeometry(5.5, frameH, 6.4)),
+        new THREE.LineBasicMaterial({ color: 0x1677d2, transparent: true, opacity: 0.95 })
       );
-      selection.position.y = 3.4;
+      selection.position.set(0, frameH / 2, -0.3);
       selection.visible = false;
       group.add(selection);
       selectionFrames.push(selection);
 
       nameplates.push(makeNameplate(i, group));
-      nameplates[i](false, STATUS_COLOR.pending);
+      nameplates[i](false, STATUS_COLOR.pending, STATUS_SHORT.pending);
 
-      const hit = new THREE.Mesh(new THREE.BoxGeometry(5.15, 7.2, 5.65), new THREE.MeshBasicMaterial({ visible: false }));
-      hit.position.y = 3.45;
+      const hit = new THREE.Mesh(new THREE.BoxGeometry(5.6, frameH + 1, 7.6), new THREE.MeshBasicMaterial({ visible: false }));
+      hit.position.set(0, (frameH + 1) / 2, -1.0);
       hit.userData.standIndex = i;
       group.add(hit);
       clickable.push(hit);
@@ -402,25 +550,25 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
       standsGroup.push(group);
     }
 
-    // Small guide rolls between stands help the strip path read clearly.
-    for (const x of [-14, -8.25, -2.75, 2.75, 8.25, 14]) {
-      addCylinderZ(factory, 0.18, 2.7, [x, 2.56, 0.15], materials.rollerDark, 32);
-    }
-
-    // Five independent flow zones; each zone is driven by its stand's received speed value.
-    for (let i = 0; i < 5; i++) {
-      const left = standXs[i] - 2.45;
-      const length = 4.9;
-      const marks = Array.from({ length: 4 }, (_, j) => {
+    // 진행 방향 화살표 (스탠드 사이 레일 위, 블루)
+    const flowMat = new THREE.MeshStandardMaterial({ color: 0x2a7fd4, emissive: 0x1b5fa3, emissiveIntensity: 0.5, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+    const arrowShape = new THREE.Shape();
+    arrowShape.moveTo(-0.34, -0.5); arrowShape.lineTo(-0.1, -0.5); arrowShape.lineTo(0.36, 0);
+    arrowShape.lineTo(-0.1, 0.5); arrowShape.lineTo(-0.34, 0.5); arrowShape.lineTo(0.1, 0); arrowShape.closePath();
+    const arrowGeometry = new THREE.ShapeGeometry(arrowShape);
+    const flowMarks = segments.map(([x0, x1], seg) => {
+      const length = x1 - x0;
+      const marks = Array.from({ length: 2 }, () => {
         const mesh = new THREE.Mesh(arrowGeometry, flowMat);
         mesh.rotation.x = -Math.PI / 2;
-        mesh.position.set(left + (j + 0.5) * length / 4, 2.642, 0.15);
-        mesh.scale.set(0.72, 0.72, 0.72);
+        mesh.position.set(x0, PASS_LINE + 0.04, 0);
+        mesh.scale.set(0.7, 0.7, 0.7);
+        mesh.renderOrder = 5;
         factory.add(mesh);
         return mesh;
       });
-      stripZones.push({ left, length, marks, phase: 0 });
-    }
+      return { x0, length, marks, phase: 0, seg };
+    });
 
     const ray = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
@@ -441,7 +589,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     };
 
     const pointerMove = (ev) => {
-      if (ev.pointerType === 'touch') { pointerLeave(); return; }
+      if (ev.pointerType === 'touch') { state.hovered = -1; setHover(null); return; }
       const index = pick(ev);
       if (index !== state.hovered) {
         state.hovered = index;
@@ -452,18 +600,55 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
         const rect = renderer.domElement.getBoundingClientRect();
         setTooltip({ x: ev.clientX - rect.left, y: ev.clientY - rect.top });
       }
-      renderer.domElement.style.cursor = index >= 0 ? 'pointer' : 'default';
+      renderer.domElement.style.cursor = index >= 0 ? 'pointer' : view.zoom > 1 ? 'grab' : 'default';
+    };
+
+    const drag = { active: false, moved: false, x: 0, y: 0, id: null };
+    const pointerDown = (ev) => {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      drag.active = true; drag.moved = false; drag.x = ev.clientX; drag.y = ev.clientY; drag.id = ev.pointerId;
+    };
+    const pointerDrag = (ev) => {
+      if (!drag.active || ev.pointerId !== drag.id) return false;
+      const dx = ev.clientX - drag.x;
+      const dy = ev.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 5) return false;
+      if (view.zoom <= 1) return false; // 확대하지 않았을 때는 이동하지 않음
+      if (!drag.moved) { drag.moved = true; try { renderer.domElement.setPointerCapture(ev.pointerId); } catch { /* 무시 */ } }
+      const rect = renderer.domElement.getBoundingClientRect();
+      view.panX -= dx * ((camera.right - camera.left) / rect.width);
+      view.panY += dy * ((camera.top - camera.bottom) / rect.height);
+      drag.x = ev.clientX; drag.y = ev.clientY;
+      applyView();
+      renderer.domElement.style.cursor = 'grabbing';
+      return true;
+    };
+    const pointerUp = (ev) => {
+      if (ev.pointerId !== drag.id) return;
+      drag.active = false;
+      try { renderer.domElement.releasePointerCapture(ev.pointerId); } catch { /* 무시 */ }
+    };
+    const wheel = (ev) => {
+      if (!ev.ctrlKey && !ev.metaKey) return; // 일반 휠은 페이지 스크롤
+      ev.preventDefault();
+      zoomTo(view.zoom * (ev.deltaY < 0 ? 1.12 : 1 / 1.12));
     };
 
     const click = (ev) => {
+      if (drag.moved) { drag.moved = false; return; }
       const index = pick(ev);
-      if (index >= 0) api.current.select?.(index);
+      if (index >= 0) { api.current.select?.(index); api.current.open?.(index); }
     };
 
-    renderer.domElement.addEventListener('pointermove', pointerMove);
+    const moveHandler = (ev) => { if (pointerDrag(ev)) return; pointerMove(ev); };
+    renderer.domElement.addEventListener('pointerdown', pointerDown);
+    renderer.domElement.addEventListener('pointerup', pointerUp);
+    renderer.domElement.addEventListener('wheel', wheel, { passive: false });
+    renderer.domElement.addEventListener('pointermove', moveHandler);
     renderer.domElement.addEventListener('pointerleave', pointerLeave);
     renderer.domElement.addEventListener('click', click);
     renderer.domElement.addEventListener('pointercancel', pointerLeave);
+    renderer.domElement.addEventListener('pointercancel', pointerUp);
     window.addEventListener('blur', pointerLeave);
     window.addEventListener('scroll', pointerLeave, true);
 
@@ -471,8 +656,6 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
       pointerLeave();
       const width = Math.max(host.clientWidth, 300);
       const height = Math.max(host.clientHeight, 250);
-      // Update both drawing-buffer and CSS dimensions. Passing false here leaves
-      // the canvas at its DPR-scaled intrinsic CSS size and causes page overflow.
       renderer.setSize(width, height, true);
       setView(width / height);
     };
@@ -483,7 +666,8 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     let frameId;
     let active = true;
     let previousFrame = performance.now();
-    const rates = [0, 0, 0, 0, 0];
+    const surface = [0, 0, 0, 0, 0]; // 스탠드별 현재 롤 표면 속도 (부드럽게 가감속)
+
     const animate = (now = performance.now()) => {
       if (!active) return;
       const current = api.current.stands || [];
@@ -491,26 +675,50 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
       const dt = Math.max(0, Math.min(0.05, (now - previousFrame) / 1000));
       previousFrame = now;
       const moving = api.current.running && api.current.connected && !document.hidden;
+      const play = Math.max(0.25, Math.min(8, Number(api.current.playSpeed) || 1));
 
+      // 1) 스탠드별 목표 속도: 서버 speed 값이 있으면 사용, 없으면 재생 배속 × 탠덤 비율
       for (let i = 0; i < 5; i++) {
-        const raw = current[i]?.speed;
-        const speed = raw == null ? 0 : Number(raw);
-        const target = moving && Number.isFinite(speed) && speed > 0 ? Math.min(speed, 25) : 0;
-        rates[i] = target === 0 ? 0 : rates[i] + (target - rates[i]) * Math.min(1, dt * 8);
-        const visual = rates[i] * 0.48;
-        const directions = [0.58, -1, 1, -0.58];
+        const raw = Number(current[i]?.speed);
+        const fromData = Number.isFinite(raw) && raw > 0 ? Math.min(raw, 25) * 0.12 : null;
+        const target = moving ? (fromData ?? BASE_SURFACE_SPEED * SPEED_RATIO[i] * Math.sqrt(play)) : 0;
+        surface[i] += (target - surface[i]) * Math.min(1, dt * 3);
+        if (Math.abs(surface[i]) < 0.0005) surface[i] = 0;
+
+        // 판이 +x 로 진행: 상부 작업롤 반시계(+), 하부 작업롤 시계(-), 보강롤은 맞닿은 작업롤과 반대
+        const v = surface[i];
+        const dirs = [-1, 1, -1, 1];
         rollSets[i].forEach((roll, j) => {
-          roll.rotation.z = (roll.rotation.z + directions[j] * visual * dt) % (Math.PI * 2);
-        });
-        const zone = stripZones[i];
-        zone.phase = (zone.phase + rates[i] * 0.22 * dt) % zone.length;
-        zone.marks.forEach((mark, j) => {
-          const local = (zone.phase + (j + 0.5) * zone.length / zone.marks.length) % zone.length;
-          mark.position.x = zone.left + local;
-          mark.visible = local > 0.34 && local < zone.length - 0.34;
+          roll.pivot.rotation.z = (roll.pivot.rotation.z + dirs[j] * (v / roll.radius) * dt) % (Math.PI * 2);
         });
       }
 
+      // 2) 구간별 스트립·레일 롤러 속도: 입측은 S1 보다 느리게, 스탠드 사이는 앞 스탠드 출측 속도
+      const segSpeed = segments.map((_, seg) => (seg === 0 ? surface[0] * 0.85 : surface[Math.min(seg - 1, 4)]));
+      standStripTextures.forEach((texture, i) => {
+        texture.offset.x = (texture.offset.x - (surface[i] * dt) / 2.6) % 1;
+      });
+      stripTextures.forEach((texture, seg) => {
+        texture.offset.x = (texture.offset.x - (segSpeed[seg] * dt) / 2.6) % 1;
+      });
+      tableRollers.forEach(({ pivot, seg }) => {
+        pivot.rotation.z = (pivot.rotation.z - (segSpeed[seg] / 0.2) * dt) % (Math.PI * 2);
+      });
+      flowMarks.forEach((zone) => {
+        const v = segSpeed[zone.seg];
+        zone.phase = (zone.phase + v * dt) % zone.length;
+        zone.marks.forEach((mark, j) => {
+          const local = (zone.phase + (j + 0.5) * zone.length / zone.marks.length) % zone.length;
+          mark.position.x = zone.x0 + local;
+          mark.visible = v > 0.01 && local > 0.4 && local < zone.length - 0.4;
+        });
+      });
+
+      // 3) 코일: 페이오프는 풀리고 리코일러는 감긴다 (윗면이 +x 방향으로 움직이도록 회전)
+      coils[0].spin.rotation.z -= (segSpeed[0] / coils[0].radius) * dt;
+      coils[1].spin.rotation.z -= (segSpeed[segSpeed.length - 1] / coils[1].radius) * dt;
+
+      // 4) 상태 표시
       standsGroup.forEach((group, i) => {
         const stand = current[i];
         if (!stand) return;
@@ -520,13 +728,13 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
         const emphasized = chosen || hovered;
         indicatorMats[i].color.setHex(statusColor);
         indicatorMats[i].emissive.setHex(statusColor);
-        indicatorMats[i].emissiveIntensity = stand.status === 'warning' && api.current.connected ? 0.95 + 0.65 * Math.sin(t) : 0.68;
-        highlightMats[i].color.setHex(emphasized ? 0x38e0ec : statusColor);
-        highlightMats[i].emissive.setHex(emphasized ? 0x38e0ec : statusColor);
-        highlightMats[i].emissiveIntensity = chosen ? 1.35 : hovered ? 1.05 : stand.status === 'warning' ? 0.8 : 0.3;
-        highlightMats[i].opacity = chosen ? 0.38 : hovered ? 0.27 : 0.12;
+        indicatorMats[i].emissiveIntensity = stand.status === 'warning' && api.current.connected ? 0.9 + 0.6 * Math.sin(t) : 0.6;
+        highlightMats[i].color.setHex(emphasized ? 0x1677d2 : statusColor);
+        highlightMats[i].emissive.setHex(emphasized ? 0x1677d2 : statusColor);
+        highlightMats[i].emissiveIntensity = chosen ? 1.1 : hovered ? 0.9 : stand.status === 'warning' ? 0.7 : 0.25;
+        highlightMats[i].opacity = chosen ? 0.6 : hovered ? 0.45 : 0.22;
         selectionFrames[i].visible = emphasized;
-        nameplates[i](emphasized, statusColor);
+        nameplates[i](emphasized, statusColor, !api.current.connected ? STATUS_SHORT.pending : STATUS_SHORT[stand.status] || STATUS_SHORT.pending);
       });
 
       renderer.render(scene, camera);
@@ -538,10 +746,14 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
       active = false;
       cancelAnimationFrame(frameId);
       observer.disconnect();
-      renderer.domElement.removeEventListener('pointermove', pointerMove);
+      renderer.domElement.removeEventListener('pointermove', moveHandler);
+      renderer.domElement.removeEventListener('pointerdown', pointerDown);
+      renderer.domElement.removeEventListener('pointerup', pointerUp);
+      renderer.domElement.removeEventListener('wheel', wheel);
       renderer.domElement.removeEventListener('pointerleave', pointerLeave);
       renderer.domElement.removeEventListener('click', click);
       renderer.domElement.removeEventListener('pointercancel', pointerLeave);
+      renderer.domElement.removeEventListener('pointercancel', pointerUp);
       window.removeEventListener('blur', pointerLeave);
       window.removeEventListener('scroll', pointerLeave, true);
       const disposedGeometries = new Set();
@@ -566,6 +778,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
           });
         }
       });
+      envTarget.dispose();
       renderer.dispose();
       if (host.contains(renderer.domElement)) host.removeChild(renderer.domElement);
     };
@@ -574,8 +787,14 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
   api.current.stands = stands;
   api.current.running = running;
   api.current.connected = connected;
+  api.current.playSpeed = playSpeed;
   api.current.selected = selected;
   api.current.hovered = hover;
+  api.current.onZoom = setZoom;
+  api.current.open = (index) => {
+    const id = stands[index]?.id;
+    if (id) onOpen?.(id);
+  };
   api.current.select = (index) => {
     const id = stands[index]?.id;
     if (id && id !== selected) onSelect?.(id);
@@ -617,7 +836,16 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
       </div>
 
       <div className="mill-3d-stage">
-        <div className="mill-3d-canvas" ref={mount} role="img" aria-label="5개 스탠드 냉간압연 설비 3D 모델. 마우스를 올려 스탠드를 선택할 수 있습니다." />
+        <div className="mill-3d-canvas" ref={mount} role="img" aria-label="5개 스탠드 냉간압연 설비 3D 모델. 스탠드를 누르면 상세 정보가 열립니다." style={{ touchAction: zoom > 1 ? 'none' : 'pan-y' }} />
+        {!error && (
+          <div className="mill-3d-zoom" role="group" aria-label="3D 화면 확대">
+            <button type="button" onClick={() => api.current.view?.zoomIn()} disabled={zoom >= 3.49} aria-label="확대" title="확대 (Ctrl + 휠)"><Plus size={16} /></button>
+            <span aria-live="polite">{Math.round(zoom * 100)}%</span>
+            <button type="button" onClick={() => api.current.view?.zoomOut()} disabled={zoom <= 0.71} aria-label="축소" title="축소"><Minus size={16} /></button>
+            <button type="button" onClick={() => api.current.view?.reset()} disabled={Math.abs(zoom - 1) < 0.01} aria-label="화면 맞춤" title="화면 맞춤"><Maximize2 size={14} /></button>
+          </div>
+        )}
+        {!error && <span className="mill-3d-tip">{zoom > 1 ? '드래그로 이동 · ' : ''}스탠드를 누르면 상세 정보</span>}
         {error && (
           <div className="mill-3d-error">
             3D 그래픽을 사용할 수 없습니다. 브라우저의 WebGL 설정을 확인해 주세요.
@@ -628,7 +856,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
           <div ref={popover} className="mill-3d-popover" style={{ transform: 'none', boxSizing: 'border-box', maxWidth: 'calc(100% - 16px)', maxHeight: 'calc(100% - 16px)', overflow: 'hidden', padding: 10, gap: 5, visibility: 'hidden', pointerEvents: 'none' }}>
             <strong>{item.id} · {item.roll || '롤 ID 미확정'}</strong>
             <span className={`status ${item.status}`}>{!connected ? '미수신' : item.test_active ? '[TEST] 모의 이상' : STATUS_NAME[item.status]}</span>
-            <div>압연 속도 <b>{item.speed == null ? '미제공' : item.speed}</b></div>
+            <div>압연 속도 <b>{item.speed == null ? (running && connected ? `재생 ${playSpeed}배속` : '미제공') : item.speed}</b></div>
             <div>이상 확률 <b>{item.prob == null ? '미제공' : `${(item.prob * 100).toFixed(2)}%`}</b></div>
             <div>예측 RUL <b>{item.rul == null ? '미제공' : `${item.rul} 코일`}</b></div>
           </div>

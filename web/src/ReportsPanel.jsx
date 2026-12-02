@@ -5,7 +5,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Download, FileSpreadsheet, Image as ImageIcon, Printer, RefreshCw} from 'lucide-react';
 
-const DOMAIN_COLORS = {workroll:'#3b8beb', bearing:'#e8a33d', electrical:'#a874e8', reduction:'#2fb59a'};
+const DOMAIN_COLORS = {workroll:'#4c9dff', bearing:'#ffad33', electrical:'#b48cff', reduction:'#2ec9a0'};
 const DOMAIN_ORDER = ['workroll','bearing','electrical','reduction'];
 const STANDS = ['1','2','3','4','5'];
 const LIMIT_OPTIONS = [100, 200, 500];
@@ -60,7 +60,9 @@ function niceTicks(min, max, count = 5) {
   for (let v = lo; v <= hi + step / 2; v += step) ticks.push(Number(v.toPrecision(12)));
   return ticks;
 }
-const tickLabel = v => v.toLocaleString('ko-KR', {maximumFractionDigits: 3});
+// 축 눈금: 큰 값은 '11만'·'500만'처럼 줄여 축 제목과 겹치지 않게 한다
+const COMPACT = new Intl.NumberFormat('ko-KR', {notation: 'compact', maximumFractionDigits: 1});
+const tickLabel = v => (Math.abs(v) >= 10000 ? COMPACT.format(v) : v.toLocaleString('ko-KR', {maximumFractionDigits: 3}));
 
 export function toCsv(columns, rows) {
   const esc = v => {
@@ -226,15 +228,15 @@ function buildSummary(rows, coils) {
 }
 
 /* ---------------- 차트 ---------------- */
-const CH = {w: 720, h: 380, l: 64, r: 20, t: 44, b: 52};
+const CH = {w: 600, h: 380, l: 76, r: 18, t: 58, b: 62};
 function Axes({xTicks, yTicks, X, Y, xTitle, yTitle}) {
-  return <g fontSize="11" fill="currentColor">
-    {yTicks.map(v => <g key={`y${v}`}><line x1={CH.l} x2={CH.w - CH.r} y1={Y(v)} y2={Y(v)} stroke="currentColor" strokeOpacity=".12"/><text x={CH.l - 8} y={Y(v) + 4} textAnchor="end" fillOpacity=".75">{tickLabel(v)}</text></g>)}
-    {xTicks.map(v => <g key={`x${v}`}><line x1={X(v)} x2={X(v)} y1={CH.t} y2={CH.h - CH.b} stroke="currentColor" strokeOpacity=".06"/><text x={X(v)} y={CH.h - CH.b + 18} textAnchor="middle" fillOpacity=".75">{tickLabel(v)}</text></g>)}
-    <line x1={CH.l} x2={CH.w - CH.r} y1={CH.h - CH.b} y2={CH.h - CH.b} stroke="currentColor" strokeOpacity=".5"/>
-    <line x1={CH.l} x2={CH.l} y1={CH.t} y2={CH.h - CH.b} stroke="currentColor" strokeOpacity=".5"/>
-    <text x={(CH.l + CH.w - CH.r) / 2} y={CH.h - 10} textAnchor="middle" fontSize="12" fontWeight="600">{xTitle}</text>
-    <text transform={`translate(16 ${(CH.t + CH.h - CH.b) / 2}) rotate(-90)`} textAnchor="middle" fontSize="12" fontWeight="600">{yTitle}</text>
+  return <g fontSize="15" fill="currentColor">
+    {yTicks.map(v => <g key={`y${v}`}><line x1={CH.l} x2={CH.w - CH.r} y1={Y(v)} y2={Y(v)} stroke="currentColor" strokeOpacity=".13"/><text x={CH.l - 10} y={Y(v) + 5} textAnchor="end" fillOpacity=".82">{tickLabel(v)}</text></g>)}
+    {xTicks.map(v => <g key={`x${v}`}><line x1={X(v)} x2={X(v)} y1={CH.t} y2={CH.h - CH.b} stroke="currentColor" strokeOpacity=".06"/><text x={X(v)} y={CH.h - CH.b + 22} textAnchor="middle" fillOpacity=".82">{tickLabel(v)}</text></g>)}
+    <line x1={CH.l} x2={CH.w - CH.r} y1={CH.h - CH.b} y2={CH.h - CH.b} stroke="currentColor" strokeOpacity=".55"/>
+    <line x1={CH.l} x2={CH.l} y1={CH.t} y2={CH.h - CH.b} stroke="currentColor" strokeOpacity=".55"/>
+    <text x={(CH.l + CH.w - CH.r) / 2} y={CH.h - 12} textAnchor="middle" fontSize="15.5" fontWeight="700">{xTitle}</text>
+    <text transform={`translate(20 ${(CH.t + CH.h - CH.b) / 2}) rotate(-90)`} textAnchor="middle" fontSize="15.5" fontWeight="700">{yTitle}</text>
   </g>;
 }
 function scaleFor(values, pad = 0.06) {
@@ -256,14 +258,15 @@ const TrendChart = React.forwardRef(function TrendChart({points, fit, threshold,
   const path = points.map((p, i) => `${i ? 'L' : 'M'}${X(p.x).toFixed(1)} ${Y(p.y).toFixed(1)}`).join('');
   return <svg ref={ref} viewBox={`0 0 ${CH.w} ${CH.h}`} role="img" aria-label={title} className="mvp-report-chart">
     <Axes xTicks={xTicks} yTicks={yTicks} X={X} Y={Y} xTitle="Row (코일 순번)" yTitle="판정 점수"/>
-    {threshold != null && <g><line x1={CH.l} x2={CH.w - CH.r} y1={Y(threshold)} y2={Y(threshold)} stroke="#e5484d" strokeDasharray="6 5" strokeWidth="1.5"/><text x={CH.w - CH.r - 4} y={Y(threshold) - 6} textAnchor="end" fontSize="11" fill="#e5484d">기준값 {fmt(threshold, 3)}</text></g>}
-    <path d={path} fill="none" stroke="#3b8beb" strokeWidth="1.5" strokeOpacity=".55"/>
-    {points.map((p, i) => <circle key={i} cx={X(p.x)} cy={Y(p.y)} r="3.2" fill="#3b8beb"/>)}
-    {fit && <line x1={X(sx.lo)} x2={X(sx.hi)} y1={Y(fit.slope * sx.lo + fit.intercept)} y2={Y(fit.slope * sx.hi + fit.intercept)} stroke="#e8a33d" strokeWidth="2.5"/>}
-    <g fontSize="11" fill="currentColor">
-      <rect x={CH.l} y="15" width="14" height="3" fill="#3b8beb"/><text x={CH.l + 20} y="20">판정 점수</text>
-      <rect x={CH.l + 90} y="15" width="14" height="3" fill="#e8a33d"/><text x={CH.l + 110} y="20">추세선 (최소제곱)</text>
-      {threshold != null && <><line x1={CH.l + 234} x2={CH.l + 248} y1="16.5" y2="16.5" stroke="#e5484d" strokeDasharray="4 3" strokeWidth="1.5"/><text x={CH.l + 254} y="20">판정 기준값</text></>}
+    {points.length > 1 && <path d={`${path}L${X(points[points.length - 1].x).toFixed(1)} ${CH.h - CH.b}L${X(points[0].x).toFixed(1)} ${CH.h - CH.b}Z`} fill="#4c9dff" fillOpacity=".12"/>}
+    {threshold != null && <g><line x1={CH.l} x2={CH.w - CH.r} y1={Y(threshold)} y2={Y(threshold)} stroke="#ff5d63" strokeDasharray="7 5" strokeWidth="2"/><text x={CH.w - CH.r - 4} y={Y(threshold) - 8} textAnchor="end" fontSize="13.5" fontWeight="700" fill="#ff5d63">기준값 {fmt(threshold, 3)}</text></g>}
+    <path d={path} fill="none" stroke="#4c9dff" strokeWidth="2.2" strokeOpacity=".9" strokeLinejoin="round"/>
+    {points.length <= 80 && points.map((p, i) => <circle key={i} cx={X(p.x)} cy={Y(p.y)} r="2.6" fill="#4c9dff"/>)}
+    {fit && <line x1={X(sx.lo)} x2={X(sx.hi)} y1={Y(fit.slope * sx.lo + fit.intercept)} y2={Y(fit.slope * sx.hi + fit.intercept)} stroke="#ffad33" strokeWidth="3"/>}
+    <g fontSize="13.5" fill="currentColor" fontWeight="600">
+      <rect x={CH.l} y="18" width="18" height="4" rx="2" fill="#4c9dff"/><text x={CH.l + 24} y="25">판정 점수</text>
+      <rect x={CH.l + 106} y="18" width="18" height="4" rx="2" fill="#ffad33"/><text x={CH.l + 130} y="25">추세선</text>
+      {threshold != null && <><line x1={CH.l + 196} x2={CH.l + 214} y1="20" y2="20" stroke="#ff5d63" strokeDasharray="5 3" strokeWidth="2"/><text x={CH.l + 220} y="25">판정 기준값</text></>}
     </g>
   </svg>;
 });
@@ -280,11 +283,11 @@ const ScatterChart = React.forwardRef(function ScatterChart({series, title, labe
     <defs><clipPath id="mvp-scatter-clip"><rect x={CH.l} y={CH.t} width={CH.w - CH.l - CH.r} height={CH.h - CH.t - CH.b}/></clipPath></defs>
     <Axes xTicks={xTicks} yTicks={yTicks} X={X} Y={Y} xTitle="하중 (force)" yTitle="토크 (torque)"/>
     <g clipPath="url(#mvp-scatter-clip)">
-      {series.map(s => <g key={s.key}>{s.points.map((p, i) => <circle key={i} cx={X(p.x)} cy={Y(p.y)} r={p.focus ? 4 : 3} fill={s.color} fillOpacity={p.focus ? 0.85 : 0.35} stroke={p.focus ? s.color : 'none'}/>)}</g>)}
-      {series.map(s => s.fit && <line key={`f${s.key}`} x1={X(clipX[0])} x2={X(clipX[1])} y1={Y(s.fit.slope * clipX[0] + s.fit.intercept)} y2={Y(s.fit.slope * clipX[1] + s.fit.intercept)} stroke={s.color} strokeWidth="2.2"/>)}
+      {series.map(s => <g key={s.key}>{s.points.map((p, i) => <circle key={i} cx={X(p.x)} cy={Y(p.y)} r={p.focus ? 5 : 3.5} fill={s.color} fillOpacity={p.focus ? 0.9 : 0.4} stroke={p.focus ? s.color : 'none'}/>)}</g>)}
+      {series.map(s => s.fit && <line key={`f${s.key}`} x1={X(clipX[0])} x2={X(clipX[1])} y1={Y(s.fit.slope * clipX[0] + s.fit.intercept)} y2={Y(s.fit.slope * clipX[1] + s.fit.intercept)} stroke={s.color} strokeWidth="2.6" strokeOpacity=".9"/>)}
     </g>
-    <g fontSize="11" fill="currentColor">
-      {series.map((s, i) => <g key={`lg${s.key}`} transform={`translate(${CH.l + 6 + i * 150} 16)`}><circle cx="5" cy="0" r="4.5" fill={s.color}/><text x="15" y="4">{labels[s.key] || s.key} · n={s.points.length}</text></g>)}
+    <g fontSize="13.5" fill="currentColor" fontWeight="600">
+      {series.map((s, i) => <g key={`lg${s.key}`} transform={`translate(${CH.l + 4 + i * ((CH.w - CH.l - CH.r) / Math.max(series.length, 1))} 22)`}><circle cx="6" cy="0" r="6" fill={s.color}/><text x="18" y="5">{labels[s.key] || s.key} · n={s.points.length}</text></g>)}
     </g>
   </svg>;
 });
@@ -295,22 +298,22 @@ const StandBarChart = React.forwardRef(function StandBarChart({rows, labels}, re
   const yTicks = niceTicks(0, max, 4).filter(v => v >= 0);
   const top = yTicks[yTicks.length - 1] || 1;
   const Y = v => CH.h - CH.b - (v / top) * (CH.h - CH.t - CH.b);
-  const groupW = (CH.w - CH.l - CH.r) / STANDS.length, barW = Math.min(22, (groupW - 24) / DOMAIN_ORDER.length);
+  const groupW = (CH.w - CH.l - CH.r) / STANDS.length, barW = Math.min(26, (groupW - 24) / DOMAIN_ORDER.length);
   return <svg ref={ref} viewBox={`0 0 ${CH.w} ${CH.h}`} role="img" aria-label="스탠드별 경보 건수" className="mvp-report-chart">
-    <g fontSize="11" fill="currentColor">
-      {yTicks.map(v => <g key={v}><line x1={CH.l} x2={CH.w - CH.r} y1={Y(v)} y2={Y(v)} stroke="currentColor" strokeOpacity=".12"/><text x={CH.l - 8} y={Y(v) + 4} textAnchor="end" fillOpacity=".75">{v}</text></g>)}
-      <line x1={CH.l} x2={CH.w - CH.r} y1={CH.h - CH.b} y2={CH.h - CH.b} stroke="currentColor" strokeOpacity=".5"/>
-      <text transform={`translate(16 ${(CH.t + CH.h - CH.b) / 2}) rotate(-90)`} textAnchor="middle" fontSize="12" fontWeight="600">경보 건수</text>
+    <g fontSize="15" fill="currentColor">
+      {yTicks.map(v => <g key={v}><line x1={CH.l} x2={CH.w - CH.r} y1={Y(v)} y2={Y(v)} stroke="currentColor" strokeOpacity=".13"/><text x={CH.l - 10} y={Y(v) + 5} textAnchor="end" fillOpacity=".82">{v}</text></g>)}
+      <line x1={CH.l} x2={CH.w - CH.r} y1={CH.h - CH.b} y2={CH.h - CH.b} stroke="currentColor" strokeOpacity=".55"/>
+      <text transform={`translate(20 ${(CH.t + CH.h - CH.b) / 2}) rotate(-90)`} textAnchor="middle" fontSize="14.5" fontWeight="700">경보 건수</text>
     </g>
     {data.map((d, gi) => {
       const gx = CH.l + gi * groupW + (groupW - barW * DOMAIN_ORDER.length) / 2;
       return <g key={d.st}>
-        {d.by.map((v, di) => v > 0 && <g key={di}><rect x={gx + di * barW} y={Y(v)} width={barW - 3} height={CH.h - CH.b - Y(v)} rx="3" fill={DOMAIN_COLORS[DOMAIN_ORDER[di]]}/><text x={gx + di * barW + (barW - 3) / 2} y={Y(v) - 5} textAnchor="middle" fontSize="10.5" fill="currentColor">{v}</text></g>)}
-        <text x={CH.l + gi * groupW + groupW / 2} y={CH.h - CH.b + 20} textAnchor="middle" fontSize="12" fontWeight="600" fill="currentColor">S{d.st}</text>
+        {d.by.map((v, di) => v > 0 && <g key={di}><rect x={gx + di * barW} y={Y(v)} width={barW - 3} height={CH.h - CH.b - Y(v)} rx="4" fill={DOMAIN_COLORS[DOMAIN_ORDER[di]]}/><text x={gx + di * barW + (barW - 3) / 2} y={Y(v) - 7} textAnchor="middle" fontSize="13" fontWeight="700" fill="currentColor">{v}</text></g>)}
+        <text x={CH.l + gi * groupW + groupW / 2} y={CH.h - CH.b + 24} textAnchor="middle" fontSize="15" fontWeight="700" fill="currentColor">S{d.st}</text>
       </g>;
     })}
-    <g fontSize="11" fill="currentColor">
-      {DOMAIN_ORDER.map((d, i) => <g key={d} transform={`translate(${CH.l + i * 96} 20)`}><rect x="0" y="-8" width="11" height="11" rx="2" fill={DOMAIN_COLORS[d]}/><text x="16" y="2">{labels[d]}</text></g>)}
+    <g fontSize="13.5" fill="currentColor" fontWeight="600">
+      {DOMAIN_ORDER.map((d, i) => <g key={d} transform={`translate(${CH.l + i * 108} 24)`}><rect x="0" y="-10" width="14" height="14" rx="3" fill={DOMAIN_COLORS[d]}/><text x="20" y="2">{labels[d]}</text></g>)}
     </g>
   </svg>;
 });
