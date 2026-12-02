@@ -594,6 +594,138 @@ function AlarmActions({alarm,user,onDone}) {
   </form>;
 }
 
+// 3D 스탠드를 눌렀을 때 오른쪽에서 열리는 패널: 요약 + 판정 점수 추이 + 최근 경보·바로 조치
+const QUICK_ACTIONS=['acknowledge','inspect_start','replace_request'];
+const STAND_STATUS_TEXT={normal:'정상',pending:'수신 대기',warning:'이상 경보'};
+function quickActionsFor(alarm,user){
+  if(!canAct(user))return [];
+  const userDomains=domainsFor(user);
+  const domainAllowed=!userDomains.length||!alarm.domain||userDomains.includes(alarm.domain)||user?.role==='operator'||user?.role==='manager';
+  if(!domainAllowed)return [];
+  const status=alarm.status||'open';
+  const raw=status==='open'?['acknowledge','inspect_start']:status==='acknowledged'?['inspect_start','replace_request']:status==='in_progress'?['replace_request']:[];
+  return raw.filter(a=>QUICK_ACTIONS.includes(a)&&(a!=='replace_request'||hasPermission(user,'replacement:request',true)));
+}
+function MiniTrend({trend}) {
+  const values=trend.map(x=>Number(x.score)).filter(Number.isFinite);
+  if(values.length<2)return <p className="mvp-muted">추이를 그릴 판정 기록이 부족합니다.</p>;
+  const W=340,H=120,P=8;
+  const min=Math.min(...values),max=Math.max(...values),range=max-min||1;
+  const pts=values.map((v,i)=>[P+i*(W-P*2)/(values.length-1),H-P-((v-min)/range)*(H-P*2)]);
+  const line=pts.map(([x,y],i)=>`${i?'L':'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join('');
+  const peak=values.indexOf(max);
+  return <div className="mvp-drawer-trend">
+    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="최근 경보의 판정 점수 추이">
+      <defs><linearGradient id="mvp-drawer-grad" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#4c9dff" stopOpacity=".35"/><stop offset="1" stopColor="#4c9dff" stopOpacity="0"/></linearGradient></defs>
+      <path d={`${line}L${pts[pts.length-1][0]} ${H-P}L${pts[0][0]} ${H-P}Z`} fill="url(#mvp-drawer-grad)"/>
+      <path d={line} fill="none" stroke="#4c9dff" strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round"/>
+      <circle cx={pts[peak][0]} cy={pts[peak][1]} r="4" fill="#ff6b70"/>
+      <circle cx={pts[pts.length-1][0]} cy={pts[pts.length-1][1]} r="4" fill="#4c9dff" stroke="#fff" strokeWidth="1.5"/>
+    </svg>
+    <div className="mvp-drawer-trend-stats">
+      <span>최저 <b>{fmtNum(min)}</b></span>
+      <span>최고 <b className="hi">{fmtNum(max)}</b></span>
+      <span>최근 <b>{fmtNum(values[values.length-1])}</b></span>
+      <span>관측 <b>{values.length}</b></span>
+    </div>
+  </div>;
+}
+function StandSidePanel({stand,alarms,user,connected,onClose,onOpenAlarm,onOpenStandPage,onActed}) {
+  const [trend,setTrend]=useState(null);
+  const [trendError,setTrendError]=useState('');
+  const [busyKey,setBusyKey]=useState('');
+  const [message,setMessage]=useState(null);
+  const latest=alarms[0]||null;
+  useEffect(()=>{
+    if(!latest){setTrend([]);setTrendError('');return undefined;}
+    const controller=new AbortController();
+    let live=true;
+    setTrend(null);setTrendError('');
+    api(`/alarms/${latest.alarm_id}`,{signal:controller.signal})
+      .then(d=>{if(live)setTrend(Array.isArray(d?.trend)?d.trend:[]);})
+      .catch(e=>{if(live&&e.name!=='AbortError'){setTrendError(e.message);setTrend([]);}});
+    return()=>{live=false;controller.abort();};
+  },[latest?.alarm_id]);
+  useEffect(()=>{
+    const onKey=e=>{if(e.key==='Escape')onClose();};
+    window.addEventListener('keydown',onKey);
+    return()=>window.removeEventListener('keydown',onKey);
+  },[onClose]);
+  useEffect(()=>{setMessage(null);},[stand?.id]);
+  async function act(alarm,type){
+    const key=`${alarm.alarm_id}:${type}`;
+    if(busyKey)return;
+    setBusyKey(key);setMessage(null);
+    try{
+      await api('/actions',{method:'POST',body:JSON.stringify({alarm_id:alarm.alarm_id,action_type:type})});
+      setMessage({ok:true,text:`경보 #${alarm.alarm_id} · ${ACTION_LABEL[type]} 저장됨`});
+      onActed?.();
+    }catch(e){setMessage({ok:false,text:`경보 #${alarm.alarm_id} 조치 실패: ${e.message}`});}
+    finally{setBusyKey('');}
+  }
+  if(!stand)return null;
+  const status=!connected?'pending':stand.status||'pending';
+  const openCount=alarms.filter(a=>!a.status||a.status==='open').length;
+  const prob=latest?.summary?.prob??stand.prob;
+  const rul=rulOf(latest);
+  const decision=latest?.summary?.decision;
+  return <>
+    <div className="mvp-drawer-backdrop" onMouseDown={onClose} aria-hidden="true"/>
+    <aside className={`mvp-stand-drawer status-${status}`} role="dialog" aria-modal="false" aria-labelledby="mvp-stand-drawer-title">
+      <header>
+        <div>
+          <span className="mvp-eyebrow">STAND DETAIL · 5-STAND TCM</span>
+          <h2 id="mvp-stand-drawer-title">{stand.id} <em className={`mvp-drawer-status ${status}`}><i/>{STAND_STATUS_TEXT[status]}</em></h2>
+        </div>
+        <button type="button" className="mvp-icon-btn" aria-label="스탠드 정보 닫기" onClick={onClose}><X size={18}/></button>
+      </header>
+      <div className="mvp-drawer-body">
+        <section className="mvp-drawer-summary" aria-label="스탠드 요약">
+          <div><small>작업롤 ID</small><b>{latest?.roll?.roll_id??stand.roll??'—'}</b></div>
+          <div><small>이상 확률</small><b className={prob!=null&&prob>=0.5?'hi':''}>{prob==null?'—':`${(Number(prob)*100).toFixed(1)}%`}</b></div>
+          <div><small>최근 판정</small><b>{decision?DECISION_LABEL[decision]||decision:'—'}</b></div>
+          <div><small>남은 코일 (RUL)</small><b>{rul==null?'—':`${fmtNum(rul)}코일`}</b></div>
+          <div className="wide"><small>미확인 경보</small><b className={openCount?'hi':''}>{openCount}건</b><span>전체 {alarms.length}건</span></div>
+        </section>
+
+        <section className="mvp-drawer-section">
+          <h3>판정 점수 추이 {latest&&<small>경보 #{latest.alarm_id} 기준</small>}</h3>
+          {!latest?<p className="mvp-muted">이 스탠드에 조회된 경보가 없습니다.</p>
+            :trend===null?<p className="mvp-muted">추이 불러오는 중…</p>
+            :trendError?<p className="mvp-muted">추이 조회 실패: {trendError}</p>
+            :<MiniTrend trend={trend}/>}
+        </section>
+
+        <section className="mvp-drawer-section">
+          <h3>최근 경보 <small>{Math.min(alarms.length,5)} / {alarms.length}건</small></h3>
+          {message&&<p className={`mvp-drawer-msg ${message.ok?'ok':'err'}`} role="status">{message.text}</p>}
+          {!alarms.length?<p className="mvp-muted">현재 재생 위치까지 이 스탠드의 경보가 없습니다.</p>:
+          <ul className="mvp-drawer-alarms">
+            {alarms.slice(0,5).map(a=>{
+              const actions=quickActionsFor(a,user);
+              return <li key={a.alarm_id} className={a.status==='open'||!a.status?'open':''}>
+                <div className="mvp-drawer-alarm-head">
+                  <b>#{a.alarm_id} · {DOMAIN_LABEL[a.domain]||a.domain}</b>
+                  <span className={`mvp-drawer-chip ${a.status||'open'}`}>{STATUS_LABEL[a.status]||'미확인'}</span>
+                </div>
+                <p>{fmtDate(a.latest?.sim_time||a.created_at)} · {DECISION_LABEL[a.summary?.decision]||a.summary?.decision||'—'} · 점수 {fmtNum(a.summary?.score)}</p>
+                <div className="mvp-drawer-actions">
+                  {actions.map(t=><button type="button" key={t} className={t==='replace_request'?'warn':''} disabled={Boolean(busyKey)} onClick={()=>act(a,t)}>{busyKey===`${a.alarm_id}:${t}`?'저장 중…':ACTION_LABEL[t]}</button>)}
+                  <button type="button" className="ghost" onClick={()=>onOpenAlarm(a)}>상세</button>
+                </div>
+              </li>;
+            })}
+          </ul>}
+        </section>
+      </div>
+      <footer>
+        <button type="button" className="mvp-small-primary" disabled={!latest} onClick={()=>latest&&onOpenAlarm(latest)}>최근 경보 상세 열기</button>
+        <button type="button" className="mvp-text-btn" onClick={onOpenStandPage}>스탠드 상세 페이지 →</button>
+      </footer>
+    </aside>
+  </>;
+}
+
 export default function MvpDashboard() {
   const [theme,setTheme]=useState(()=>{try{return localStorage.getItem('coldguard-theme')||'dark';}catch{return 'dark';}});
   const [user,setUser]=useState(null);
@@ -626,6 +758,7 @@ export default function MvpDashboard() {
   const [filterDomain,setFilterDomain]=useState('all');
   const [search,setSearch]=useState('');
   const [selectedAlarm,setSelectedAlarm]=useState(null);
+  const [standPanelId,setStandPanelId]=useState(null);
   const [busy,setBusy]=useState(false);
   // 시스템 알림: 본문에 고정하지 않고 오른쪽 위에 잠깐 띄운 뒤, 종 아이콘의 '시스템' 탭에 쌓는다
   const [sysNotices,setSysNotices]=useState([]);
@@ -707,7 +840,7 @@ export default function MvpDashboard() {
   const logout=useCallback(async()=>{
     try{await api('/auth/logout',{method:'POST'});}catch{}
     clearBootId();
-    seenAlarmIdsRef.current=null;setRingingIds([]);setNotifIds([]);setReadNotifIds(new Set());setNotifOpen(false);
+    seenAlarmIdsRef.current=null;setStandPanelId(null);setRingingIds([]);setNotifIds([]);setReadNotifIds(new Set());setNotifOpen(false);
     setSysNotices([]);setFlash(null);apiErrorRef.current='';
     setUser(null);setReplay(null);setAlarms([]);setApprovals([]);setTab('overview');
   },[setTab]);
@@ -1133,7 +1266,7 @@ export default function MvpDashboard() {
             onViewChange={changeEquipView}
             showCamera={canViewCamera(user)}
             camMeta={camMeta}
-            scene={<StandScene3D stands={standSummaries} selected={selectedStand} onSelect={setSelectedStand} running={isPlaying} connected={Boolean(health?.status==='ok'||health?.db==='ok')}/>}
+            scene={<StandScene3D stands={standSummaries} selected={selectedStand} onSelect={setSelectedStand} onOpen={setStandPanelId} running={isPlaying} playSpeed={Number(replay?.speed??speed)||1} connected={Boolean(health?.status==='ok'||health?.db==='ok')}/>}
             camera={<EquipmentCameraPanel cameraStatus={cameraStatus} embedded onOpenFull={()=>setTab('camera')}/>}
             stands={standSummaries}
             selectedStand={selectedStand}
@@ -1227,6 +1360,16 @@ export default function MvpDashboard() {
       <span>{flash.text}</span>
       <button type="button" aria-label="알림 닫기" onClick={()=>setFlash(null)}><X size={14}/></button>
     </div>}
+    {standPanelId&&<StandSidePanel
+      stand={standSummaries.find(x=>x.id===standPanelId)}
+      alarms={alarms.filter(a=>Number(a.stand)===Number(standPanelId.slice(1)))}
+      user={user}
+      connected={Boolean(health?.status==='ok'||health?.db==='ok')}
+      onClose={()=>setStandPanelId(null)}
+      onOpenAlarm={a=>setSelectedAlarm(a)}
+      onOpenStandPage={()=>{setSelectedStand(standPanelId);setStandPanelId(null);setTab('stands');}}
+      onActed={()=>{refresh().catch(()=>{});}}
+    />}
     {selectedAlarm&&<AlarmDetail alarm={selectedAlarm} onClose={()=>setSelectedAlarm(null)}/>}
   </div>;
 }
