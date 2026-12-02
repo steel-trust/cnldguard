@@ -937,7 +937,8 @@ export default function MvpDashboard() {
     window.addEventListener('keydown',onGesture,{once:true});
     return()=>{window.removeEventListener('pointerdown',onGesture);window.removeEventListener('keydown',onGesture);};
   },[user,userName,sound.blocked]);
-  const silenceAlarms=()=>{setRingingIds([]);sound.stop();};
+  // 개별 끄기: 해당 경보만 울림 목록에서 빼고, 남은 울리는 경보가 없으면 useAlarmSound 가 자동으로 소리를 멈춤
+  const silenceAlarm=id=>setRingingIds(old=>old.filter(x=>x!==id));
   const notifications=useMemo(()=>{
     const byId=new Map(alarms.map(a=>[a.alarm_id,a]));
     return notifIds.map(id=>byId.get(id)).filter(Boolean);
@@ -1024,7 +1025,6 @@ export default function MvpDashboard() {
             <div className="mvp-notif-head">
               <strong>알림</strong>
               <div>
-                {ringingAlarms.length>0&&<button type="button" onClick={silenceAlarms}><VolumeX size={14}/> 경보음 끄기</button>}
                 {notifTab==='alarms'&&unreadCount>0&&<button type="button" onClick={()=>markNotifRead(notifications.map(a=>a.alarm_id))}>모두 읽음</button>}
                 {notifTab==='system'&&sysNotices.length>0&&<button type="button" onClick={()=>setSysNotices([])}>모두 지우기</button>}
               </div>
@@ -1054,7 +1054,7 @@ export default function MvpDashboard() {
               {notifications.map(a=>{
                 const unread=!readNotifIds.has(a.alarm_id);
                 const ringing=ringingIdSet.has(a.alarm_id);
-                return <li key={a.alarm_id}>
+                return <li key={a.alarm_id} className={'mvp-notif-row'+(ringing?' ringing':'')}>
                   <button type="button" className={'mvp-notif-item'+(unread?' unread':'')+(ringing?' ringing':'')} onClick={()=>openNotification(a)}>
                     <AlertTriangle size={16}/>
                     <span className="mvp-notif-body">
@@ -1063,6 +1063,7 @@ export default function MvpDashboard() {
                     </span>
                     <span className="mvp-notif-go">상세</span>
                   </button>
+                  {ringing&&<button type="button" className="mvp-notif-mute" onClick={()=>silenceAlarm(a.alarm_id)} aria-label={`${alarmTarget(a)} 경보음 끄기`} title="이 경보의 경보음 끄기"><VolumeX size={14}/><span>끄기</span></button>}
                 </li>;
               })}
             </ul>}

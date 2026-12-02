@@ -6,7 +6,13 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "mobile:url": "node scripts/mobile.mjs url",
+    "mobile:usb": "node scripts/mobile.mjs usb",
+    "mobile:show": "node scripts/mobile.mjs show",
+    "mobile:forward": "adb reverse tcp:5173 tcp:5173",
+    "mobile:open": "npx cap open android",
+    "mobile:apk": "node scripts/mobile.mjs apk"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.2",

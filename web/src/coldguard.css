@@ -767,3 +767,27 @@ body:has(.mvp-login,.mvp-shell) {margin:0;background:#08111b;}
 @keyframes mvp-flash-in {from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){.mvp-flash{animation:none;}}
 @media(max-width:720px){.mvp-flash{top:auto;bottom:16px;left:16px;right:16px;max-width:none;}}
+
+/* ---------- 11. 모바일 보정 (로그인 입력창 넘침) ---------- */
+/* 폭이 좁아지면(약 375px 이하) 입력창이 자기 기본 너비(input 의 고유 폭)를 고집해 카드 밖으로 넘치던 문제 수정.
+   그리드 칸과 입력창의 최소 폭을 0 으로 풀어 카드 너비에 맞춰 줄어들게 한다. */
+.mvp-login .mvp-login-card {grid-template-columns:minmax(0,1fr);}
+.mvp-login .mvp-login-card > * {min-width:0;max-width:100%;}
+.mvp-login .mvp-input-group {min-width:0;width:100%;}
+.mvp-login .mvp-input-group input {width:0;}
+@media(max-width:400px){
+  .mvp-login {padding:14px 10px 24px;}
+  .mvp-login .mvp-login-card,.mvp-login .mvp-demo-panel {padding:18px;border-radius:16px;}
+  .mvp-login .mvp-input-group {padding:0 10px;gap:7px;}
+}
+
+/* ---------- 12. 알림 패널: 경보별 경보음 끄기 ---------- */
+.mvp-shell .mvp-notif-row {display:flex;align-items:stretch;gap:6px;}
+.mvp-shell .mvp-notif-row > .mvp-notif-item {flex:1;min-width:0;}
+.mvp-shell .mvp-notif-mute {
+  flex:none;display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  min-width:52px;padding:6px 8px;border:1px solid #ff7b7b66;border-radius:9px;
+  background:#ff7b7b14;color:#ff8a8a;font:inherit;font-size:11px;font-weight:600;cursor:pointer;
+}
+@media(hover:hover){.mvp-shell .mvp-notif-mute:hover {background:#ff7b7b26;border-color:#ff8a8a;}}
+.mvp-shell .mvp-notif-mute:focus-visible {outline:2px solid var(--mvp-accent);outline-offset:2px;}
