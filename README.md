@@ -55,6 +55,8 @@ npm run dev                          # http://localhost:5173 (저장하면 바�
 
 화면을 고친 뒤 `docker compose up -d --build web` 하면 8080 화면에도 반영된다.
 
+휴대폰(Android 앱)으로 보려면 [`web/MOBILE.md`](web/MOBILE.md) 를 따른다 (USB 없이 Tailscale로 접속, 경보 테스트 포함).
+
 > 스키마는 데이터팀의 컬럼명 확정 후 `db/01_schema.sql` 로 추가한다. `db/` 의 SQL은 **DB를 처음 만들 때만** 실행되므로, 스키마를 바꾼 뒤에는 `docker compose down -v` 로 초기화하고 다시 올린다.
 
 ## 협업 규칙
