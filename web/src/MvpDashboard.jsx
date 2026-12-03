@@ -726,6 +726,28 @@ function StandSidePanel({stand,alarms,user,connected,onClose,onOpenAlarm,onOpenS
   </>;
 }
 
+// 재생 상태 비교: 화면에 쓰는 값이 같으면 같은 상태로 본다
+function sameReplay(a,b){
+  if(a===b)return true;
+  if(!a||!b)return false;
+  return a.row_num===b.row_num&&a.state===b.state&&a.speed===b.speed&&a.sim_time===b.sim_time
+    &&a.start_row===b.start_row&&a.last_row===b.last_row&&a.data_id===b.data_id;
+}
+
+// 새로 받은 경보 목록에서 내용이 같은 행은 이전 객체를 그대로 쓴다.
+// 전부 같으면 이전 배열을 돌려줘서 3초 주기 조회가 표·3D를 다시 그리게 하지 않는다.
+function reuseUnchanged(oldList,nextList){
+  const byId=new Map(oldList.map(a=>[a.alarm_id,a]));
+  let same=oldList.length===nextList.length;
+  const merged=nextList.map((item,i)=>{
+    const prev=byId.get(item.alarm_id);
+    const keep=prev&&(prev===item||JSON.stringify(prev)===JSON.stringify(item))?prev:item;
+    if(keep!==oldList[i])same=false;
+    return keep;
+  });
+  return same?oldList:merged;
+}
+
 export default function MvpDashboard() {
   const [theme,setTheme]=useState(()=>{try{return localStorage.getItem('coldguard-theme')||'dark';}catch{return 'dark';}});
   const [user,setUser]=useState(null);
@@ -747,7 +769,8 @@ export default function MvpDashboard() {
   const applyReplay=useCallback((value,seq)=>{
     if(seq<replayApplied.current)return;
     replayApplied.current=seq;
-    setReplay(value);
+    // 정지 중에는 매초 같은 값이 온다 → 내용이 같으면 이전 객체를 그대로 둬서 화면을 다시 그리지 않는다
+    setReplay(old=>sameReplay(old,value)?old:value);
   },[]);
   const [cameraStatus,setCameraStatus]=useState({state:'no_signal'});
   const [alarms,setAlarms]=useState([]);
@@ -901,7 +924,7 @@ export default function MvpDashboard() {
           return rows;
         }
         const freshIds=new Set(rows.map(item=>item.alarm_id));
-        return [...rows,...old.filter(item=>!freshIds.has(item.alarm_id))];
+        return reuseUnchanged(old,[...rows,...old.filter(item=>!freshIds.has(item.alarm_id))]);
       });
       setNextBefore(v.next_before??null);
     }
@@ -1093,6 +1116,20 @@ export default function MvpDashboard() {
     return()=>{document.removeEventListener('pointerdown',onDown);document.removeEventListener('keydown',onKey);};
   },[notifOpen]);
 
+  // 스탠드 요약·파생 목록: 경보가 바뀔 때만 다시 계산 (예전엔 매 렌더마다 계산 → 3D·표가 매초 새 배열을 받음)
+  const standSummaries=useMemo(()=>Array.from({length:5},(_,i)=>{
+    const id=`S${i+1}`;
+    const related=alarms.filter(a=>Number(a.stand)===i+1);
+    const latest=related[0];
+    const activeCount=related.filter(a=>a.status!=='done').length;
+    return {id,roll:latest?.roll?.roll_id||null,status:activeCount?'warning':'pending',
+      speed:null,prob:latest?.summary?.prob??null,rul:rulOf(latest),test_active:false,
+      alarmCount:related.length,activeAlarmCount:activeCount,latestAlarm:latest||null};
+  }),[alarms]);
+  const latestAlarms=useMemo(()=>alarms.slice(0,8),[alarms]);
+  const selectedStandAlarms=useMemo(()=>alarms.filter(a=>Number(a.stand)===Number(String(selectedStand).slice(1))),[alarms,selectedStand]);
+  const panelStandAlarms=useMemo(()=>standPanelId?alarms.filter(a=>Number(a.stand)===Number(standPanelId.slice(1))):[],[alarms,standPanelId]);
+
   if(authChecking)return <div className="mvp-loading">서버 인증 확인 중…</div>;
   if(!user)return <Login onLogin={u=>{sound.unlock(u?.username||u?.id||null);setUser(u);if(u?.must_change_password)setTab('settings');}} theme={theme} onTheme={()=>applyTheme(theme==='dark'?'light':'dark')}/>;
 
@@ -1105,15 +1142,6 @@ export default function MvpDashboard() {
   const camMeta=CAMERA_STATE_META[normalizeCameraState(cameraStatus)]||CAMERA_STATE_META.no_signal;
   const title=tab==='overview'?'통합 모니터링':tab==='alarms'?'경보 및 조치 이력':tab==='approvals'?'교체 요청 승인':tab==='quality'?'데이터 품질 모니터링':tab==='rolls'?'작업롤 참조 현황':tab==='camera'?'설비 카메라 실시간 보기':tab==='reports'?'분석 산출물':tab==='handover'?'근무 교대 인수인계':tab==='settings'?'알림 설정':tab==='accounts'?'계정 관리':'스탠드별 상세';
 
-  const standSummaries=Array.from({length:5},(_,i)=>{
-    const id=`S${i+1}`;
-    const related=alarms.filter(a=>Number(a.stand)===i+1);
-    const latest=related[0];
-    const activeCount=related.filter(a=>a.status!=='done').length;
-    return {id,roll:latest?.roll?.roll_id||null,status:activeCount?'warning':'pending',
-      speed:null,prob:latest?.summary?.prob??null,rul:rulOf(latest),test_active:false,
-      alarmCount:related.length,activeAlarmCount:activeCount,latestAlarm:latest||null};
-  });
   const selectedStandSummary=standSummaries.find(x=>x.id===selectedStand)||standSummaries[0];
 
   return <div className="mvp-shell">
@@ -1286,7 +1314,7 @@ export default function MvpDashboard() {
           />
           <section className="mvp-panel">
             <div className="mvp-panel-head"><div><span className="mvp-eyebrow">LATEST ALARMS</span><h2>최근 경보</h2></div><button className="mvp-text-btn" onClick={()=>setTab('alarms')}>전체 경보 보기 →</button></div>
-            <AlarmTable alarms={alarms.slice(0,8)} onDetail={setSelectedAlarm} compact/>
+            <AlarmTable alarms={latestAlarms} onDetail={setSelectedAlarm} compact/>
           </section>
         </>}
 
@@ -1302,7 +1330,7 @@ export default function MvpDashboard() {
             <article><small>작업롤 ID</small><strong>{selectedStandSummary?.roll||'—'}</strong><span>최근 경보 기준</span></article>
             <article><small>남은 코일 수 (RUL)</small><strong>{selectedStandSummary?.rul!=null?`${fmtNum(selectedStandSummary.rul)}코일`:'—'}</strong><span>{selectedStandSummary?.rul!=null?'롤숍 교체 계획 참고':'판정 결과에 RUL 값 없음'}</span></article>
           </div>
-          {selectedStandSummary?.latestAlarm?<AlarmTable alarms={alarms.filter(a=>Number(a.stand)===Number(selectedStand.slice(1)))} onDetail={setSelectedAlarm} user={user}/>:<p className="mvp-empty">현재 재생 위치까지 이 스탠드에 연결된 경보가 없습니다.</p>}
+          {selectedStandSummary?.latestAlarm?<AlarmTable alarms={selectedStandAlarms} onDetail={setSelectedAlarm} user={user}/>:<p className="mvp-empty">현재 재생 위치까지 이 스탠드에 연결된 경보가 없습니다.</p>}
           <button className="mvp-text-btn" onClick={()=>setTab('overview')}>← 통합 모니터링으로 돌아가기</button>
         </section>}
 
@@ -1362,7 +1390,7 @@ export default function MvpDashboard() {
     </div>}
     {standPanelId&&<StandSidePanel
       stand={standSummaries.find(x=>x.id===standPanelId)}
-      alarms={alarms.filter(a=>Number(a.stand)===Number(standPanelId.slice(1)))}
+      alarms={panelStandAlarms}
       user={user}
       connected={Boolean(health?.status==='ok'||health?.db==='ok')}
       onClose={()=>setStandPanelId(null)}
@@ -1489,7 +1517,8 @@ function alarmTarget(a) {
   return a?.group_key||'대상 미상';
 }
 
-function AlarmTable({alarms,onDetail,onRefresh,user,compact=false}) {
+// 매초 바뀌는 재생 위치와 무관한 표 → props가 같으면 다시 그리지 않는다
+const AlarmTable=React.memo(function AlarmTable({alarms,onDetail,onRefresh,user,compact=false}) {
   if(!alarms.length)return <p className="mvp-empty">표시할 경보가 없습니다.</p>;
   return <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>발생 시각</th><th>분야</th><th>대상</th><th>판정</th><th>점수</th><th>상태</th><th>근거</th>{!compact&&<th>조치</th>}</tr></thead><tbody>{alarms.map(a=><tr key={a.alarm_id}><td>{fmtDate(a.latest?.sim_time||a.created_at)}</td><td>{DOMAIN_LABEL[a.domain]||a.domain}</td><td>{a.roll?.roll_id|| (a.stand?`S${a.stand}`:a.group_key||'—')}</td><td><span className={`mvp-decision ${a.summary?.decision||''}`}>{DECISION_LABEL[a.summary?.decision]||a.summary?.decision||'—'}</span></td><td>{fmtNum(a.summary?.score)}</td><td><span className={`mvp-status ${a.status}`}>{STATUS_LABEL[a.status]||a.status}</span></td><td><button className="mvp-text-btn" onClick={()=>onDetail(a)}>상세 보기</button></td>{!compact&&<td><AlarmActions alarm={a} user={user} onDone={onRefresh}/></td>}</tr>)}</tbody></table></div>;
-}
+});

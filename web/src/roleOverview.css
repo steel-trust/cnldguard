@@ -1,9 +1,0 @@
-/* STEELTRUST_ROLE_OVERVIEW_V1 - 기존 스타일에 독립적으로 추가 */
-.st-role-overview{min-width:0}
-.st-role-list{display:flex;flex-direction:column;gap:8px;margin:16px 0}
-.st-role-item{display:grid;grid-template-columns:56px minmax(0,1fr) minmax(70px,auto);align-items:center;gap:12px;padding:13px 16px;background:var(--st-ui-surface,#152438);border:1px solid var(--st-ui-border,rgba(128,160,180,.2));border-radius:10px;color:inherit;text-align:left;width:100%}
-.st-role-item span{overflow-wrap:anywhere;font-size:14px}
-.st-role-item strong{font-size:15px;text-align:right}
-.st-role-button{cursor:pointer;font:inherit}
-.st-role-button:hover,.st-role-button:focus-visible{border-color:var(--st-ui-accent-strong,#57c9be);outline-offset:2px}
-@media(max-width:640px){.st-role-item{grid-template-columns:42px minmax(0,1fr) auto;gap:8px;padding:12px 10px}.st-role-item span{font-size:12px}.st-role-item strong{font-size:12px}.st-role-overview .cg-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
