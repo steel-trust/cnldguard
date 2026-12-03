@@ -266,24 +266,64 @@ def health():
         return JSONResponse(status_code=503, content={'status': 'error', 'db': 'down', 'message': str(e).split('\n')[0]})
 
 
-@app.get('/api/camera/status', tags=['상태'], summary='카메라 가동 상태 (가장 최근 기록, 기록이 없으면 no_signal)')
-def camera_status(user: dict = Depends(current_user)):
-    # 화면이 3초마다 부른다. 예전엔 이 경로가 없어 매번 404였다
-    with db() as conn:
-        r = conn.execute(
-            """SELECT c.camera_id, c.stand, c.name, (c.params->>'threshold')::float AS threshold,
-                      s.status, s.motion_ratio, s.changed_at
-               FROM tcm.camera c
-               LEFT JOIN LATERAL (
-                   SELECT status, motion_ratio, changed_at FROM tcm.camera_status
-                   WHERE camera_id = c.camera_id ORDER BY changed_at DESC LIMIT 1) s ON true
-               WHERE c.is_active
-               ORDER BY c.camera_id LIMIT 1""").fetchone()
-    if not r:
-        return {'state': 'no_signal'}
+CAM_DEFAULT_THRESHOLD = 0.012   # 가동 판정 motion_ratio 기본값 (web/src/cvLite.js DEFAULT_PARAMS.threshold)
+
+
+CAMERA_SQL = """
+SELECT c.camera_id, c.stand, c.name, c.stream_path, (c.params->>'threshold')::float AS threshold,
+       s.status, s.motion_ratio, s.changed_at
+FROM tcm.camera c
+LEFT JOIN LATERAL (
+    SELECT status, motion_ratio, changed_at FROM tcm.camera_status
+    WHERE camera_id = c.camera_id ORDER BY changed_at DESC LIMIT 1) s ON true
+WHERE c.is_active AND (%(stand)s::smallint IS NULL OR c.stand = %(stand)s::smallint)
+ORDER BY c.stand NULLS LAST, c.camera_id
+"""
+
+
+def camera_out(r: dict) -> dict:
+    # 화면은 브라우저가 3D 모델로 그리고, 브라우저 CV(web/src/cvLite.js)가 판정해 POST /api/cameras/{stand}/status 로 기록한다
     return {'state': r['status'] or 'no_signal', 'camera_id': r['camera_id'], 'stand': r['stand'],
-            'name': r['name'], 'motion_score': r['motion_ratio'], 'threshold': r['threshold'],
+            'name': r['name'], 'motion_score': r['motion_ratio'],
+            'threshold': r['threshold'] if r['threshold'] is not None else CAM_DEFAULT_THRESHOLD,
             'changed_at': r['changed_at']}
+
+
+@app.get('/api/cameras', tags=['상태'], summary='스탠드 카메라 목록과 각 가동 상태 (스탠드 순)')
+def cameras(user: dict = Depends(current_user)):
+    with db() as conn:
+        rows = conn.execute(CAMERA_SQL, {'stand': None}).fetchall()
+    return {'items': [camera_out(r) for r in rows]}
+
+
+class CameraStatusIn(BaseModel):
+    state: Literal['running', 'stopped', 'no_signal']
+    motion_ratio: Optional[float] = Field(None, ge=0, le=1)
+
+
+@app.post('/api/cameras/{stand}/status', tags=['상태'],
+          summary='카메라 가동 판정 기록 (브라우저 CV 결과). 직전 기록과 같으면 저장하지 않는다')
+def camera_status_post(stand: int, body: CameraStatusIn, user: dict = Depends(current_user)):
+    if not 1 <= stand <= 5:
+        raise ApiError(400, 'invalid_input', 'stand는 1~5')
+    # 같은 값(state)을 두 곳에 쓰므로 타입을 직접 적는다 (안 적으면 text/varchar 추측이 엇갈려 500)
+    with db() as conn:
+        row = conn.execute(
+            """INSERT INTO tcm.camera_status (camera_id, status, motion_ratio)
+               SELECT c.camera_id, %(state)s::varchar, %(ratio)s::real FROM tcm.camera c
+               LEFT JOIN LATERAL (SELECT status FROM tcm.camera_status
+                                  WHERE camera_id = c.camera_id ORDER BY changed_at DESC LIMIT 1) s ON true
+               WHERE c.stand = %(stand)s AND c.is_active AND s.status IS DISTINCT FROM %(state)s::varchar
+               RETURNING status_id""",
+            {'state': body.state, 'ratio': body.motion_ratio, 'stand': stand}).fetchone()
+    return {'saved': row is not None}
+
+
+@app.get('/api/camera/status', tags=['상태'], summary='카메라 1대의 가동 상태 (stand를 주면 그 스탠드, 없으면 첫 카메라)')
+def camera_status(stand: Optional[int] = Query(None, ge=1, le=5), user: dict = Depends(current_user)):
+    with db() as conn:
+        r = conn.execute(CAMERA_SQL + ' LIMIT 1', {'stand': stand}).fetchone()
+    return camera_out(r) if r else {'state': 'no_signal'}
 
 
 # ---------- 재생 ----------
@@ -297,6 +337,41 @@ class ReplayIn(BaseModel):
 def replay_get(user: dict = Depends(current_user)):
     replay.current()
     return replay.state()
+
+
+NOW_DOMAINS = ('workroll', 'bearing', 'electrical', 'reduction')
+
+
+def defect_intensity(decision: str, prob: Optional[float], threshold: Optional[float]) -> float:
+    """카메라 화면에 보일 불량 강도 0~1: 점검(inspect) 판정일 때만, 확률이 기준을 넘은 만큼 0.65~1.0"""
+    if decision != 'inspect':
+        return 0.0
+    thr = threshold if threshold is not None else 0.5
+    p = prob if prob is not None else 1.0
+    return round(0.65 + 0.35 * max(0.0, min(1.0, (p - thr) / max(1e-9, 1 - thr))), 3)
+
+
+@app.get('/api/replay/now', tags=['재생'], summary='지금 재생 중인 코일의 스탠드별 판정 (3D·카메라 화면의 불량 표시용, 재생 위치의 코일만)')
+def replay_now(user: dict = Depends(current_user)):
+    upto = replay.current()
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT j.domain, j.stand, j.decision, j.prob, j.score, (r.params->>'threshold')::float AS threshold
+               FROM tcm.judgment j JOIN tcm.model_run m USING (run_id) JOIN tcm.rule r USING (rule_version)
+               WHERE m.is_active AND j.data_id = %(data_id)s AND j.row_num = %(row)s
+                 AND (%(domains)s::text[] IS NULL OR j.domain = ANY(%(domains)s::text[]))""",
+            {'data_id': DATA_ID, 'row': upto, 'domains': domain_filter(user)}).fetchall()
+    stands = {f'S{s}': {d: 0.0 for d in NOW_DOMAINS} for s in range(1, 6)}
+    items = []
+    for r in rows:
+        v = defect_intensity(r['decision'], r['prob'], r['threshold'])
+        items.append({'domain': r['domain'], 'stand': r['stand'], 'decision': r['decision'],
+                      'prob': r['prob'], 'score': r['score'], 'intensity': v})
+        targets = [f"S{r['stand']}"] if r['stand'] else list(stands)      # 압하는 코일 단위 → 다섯 스탠드 모두
+        for key in targets:
+            if r['domain'] in stands[key]:
+                stands[key][r['domain']] = max(stands[key][r['domain']], v)
+    return {'row_num': upto, 'sim_time': sim_time(upto), 'stands': stands, 'items': items}
 
 
 @app.post('/api/replay', tags=['재생'], summary='API-11 재생 조작 play / pause / speed / step / seek')

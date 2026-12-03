@@ -930,3 +930,43 @@ body:has(.mvp-login,.mvp-shell) {margin:0;background:#08111b;}
 @keyframes mvp-drawer-fade {from{opacity:0;}to{opacity:1;}}
 @media(prefers-reduced-motion:reduce){.mvp-shell :is(.mvp-stand-drawer,.mvp-drawer-backdrop){animation:none;}}
 :root[data-theme="light"] .mvp-shell .mvp-drawer-backdrop {background:#163e6a2e;}
+
+/* ---------- 사이드바 고정: 본문을 내려도 메뉴와 접속 계정 칸은 화면 왼쪽에 그대로 ---------- */
+@media(min-width:721px){
+  .mvp-shell .mvp-sidebar {
+    position:sticky;top:76px;align-self:start;          /* 헤더(76px) 바로 아래에 붙어 있음 */
+    height:calc(100vh - 76px);height:calc(100dvh - 76px);
+    padding:16px 12px 12px;gap:2px;
+    overflow-y:auto;overscroll-behavior:contain;        /* 창이 아주 낮을 때만 휠로 메뉴가 움직임 */
+    scrollbar-width:none;                               /* 스크롤 막대는 숨김 (Firefox) */
+  }
+  .mvp-shell .mvp-sidebar::-webkit-scrollbar {display:none;}   /* (Chrome·Edge) */
+  .mvp-shell .mvp-sidebar>button {padding:10px 12px;}
+  .mvp-shell .mvp-side-label {padding:12px 12px 4px;}
+  .mvp-shell .mvp-side-label:first-child {padding-top:4px;}
+}
+
+/* 접속 계정 칸: 이니셜 + 아이디 / 권한 · 분야 두 줄로 작게 (휴대폰은 위쪽 가로 메뉴라 숨김 — apiMvp.css) */
+@media(min-width:721px){
+.mvp-shell .mvp-side-user {
+  display:flex;align-items:center;gap:10px;
+  margin-top:auto;padding:9px 10px;border-top:1px solid var(--cg-glass-border);
+  font-size:12px;min-width:0;
+}
+.mvp-shell .mvp-side-user>div {display:flex;flex-direction:column;gap:2px;min-width:0;}
+.mvp-shell .mvp-side-user b {font-size:13px;color:var(--mvp-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.mvp-shell .mvp-side-user small {font-size:11px;color:var(--mvp-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.mvp-shell .mvp-side-avatar {
+  flex:none;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;
+  font-size:13px;font-weight:800;color:var(--mvp-accent);
+  background:#7cc4ff1f;border:1px solid #7cc4ff40;
+}
+}
+@media(min-width:721px){
+  /* 창이 낮아 메뉴가 넘쳐도 계정 칸은 맨 아래에 보이게 */
+  .mvp-shell .mvp-side-user {
+    flex:none;position:sticky;bottom:0;z-index:1;
+    background:var(--cg-glass),var(--mvp-panel);
+    box-shadow:0 -16px 16px -6px var(--mvp-panel),0 12px 0 0 var(--mvp-panel);
+  }
+}

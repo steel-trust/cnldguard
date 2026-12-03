@@ -1,16 +1,16 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Activity, AlertTriangle, BarChart3, Bell, ClipboardList, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, KeyRound, LogOut, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
+import {Activity, AlertTriangle, BarChart3, Bell, ClipboardList, Gauge, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, KeyRound, LogOut, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
 import { useAlarmSound } from './useAlarmSound.js';
 import ReportsPanel from './ReportsPanel.jsx';
 import {AccountsPanel, ApprovalHistory, DemoScenarios, HandoverPanel, LifecycleTimeline, MethodCompare, SettingsPanel} from './ExtraPanels.jsx';
 import {usePushRoute} from './PushSettings.jsx';
 import './apiMvp.css';
 import StandScene3D from './StandScene3D.jsx';
+import CameraPanel from './CameraPanel.jsx';
 import './industrialUI.css';
 import './coldguard.css';
 
 const API = '/api';
-const CAM_HLS_DEFAULT = '/cam/index.m3u8';
 const DOMAIN_LABEL = {workroll:'작업롤', bearing:'베어링', electrical:'전기', reduction:'압하'};
 const DECISION_LABEL = {normal:'정상', watch:'관찰', inspect:'점검', hold:'판정 보류 (신규 제품)'};
 const STATUS_LABEL = {open:'미확인', acknowledged:'확인 완료', in_progress:'조치 중', done:'조치 완료'};
@@ -341,121 +341,60 @@ function Login({onLogin, theme, onTheme}) {
   </div>;
 }
 
-function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded=false}) {
-  const videoRef = useRef(null);
-  const [streamUrl, setStreamUrl] = useState(()=>cameraStatus?.hls_url || cameraStatus?.stream_url || CAM_HLS_DEFAULT);
-  const [playerError, setPlayerError] = useState('');
-  const [reloadTick, setReloadTick] = useState(0);
+// ---------- 왼쪽 메뉴 ----------
+// 메뉴 목록을 데이터로 두고 한 번에 그린다. show: 권한이 있는 사람에게만, badge: 오른쪽 작은 숫자·상태
+const NAV_SECTIONS = [
+  ['MONITORING', [
+    {id:'overview', label:'통합 모니터링', Icon:Activity},
+    {id:'stands', label:'스탠드별 상세', Icon:Wrench},
+    {id:'camera', label:'설비 카메라', Icon:Camera, show:u=>canViewCamera(u), badge:'camera'},
+    {id:'quality', label:'데이터 품질', Icon:Gauge},
+    {id:'rolls', label:'작업롤 참조 현황', Icon:Database},
+    {id:'alarms', label:'경보 및 조치 이력', Icon:AlertTriangle, badge:'alarms'},
+  ]],
+  ['ANALYSIS', [{id:'reports', label:'분석 산출물', Icon:BarChart3}]],
+  ['WORKFLOW', [
+    {id:'handover', label:'근무 인수인계', Icon:ClipboardList},
+    {id:'approvals', label:'교체 요청 승인', Icon:ShieldCheck, show:u=>canApprove(u), badge:'approvals'},
+  ]],
+  ['SETTINGS', [
+    {id:'settings', label:'알림 설정', Icon:Settings},
+    {id:'accounts', label:'계정 관리', Icon:Users, show:u=>canManageUsers(u)},
+  ]],
+];
 
-  useEffect(()=>{
-    const nextUrl = cameraStatus?.hls_url || cameraStatus?.stream_url;
-    if (nextUrl) setStreamUrl(nextUrl);
-  },[cameraStatus?.hls_url, cameraStatus?.stream_url]);
-
-  const stateKey = normalizeCameraState(cameraStatus);
-  const meta = CAMERA_STATE_META[stateKey] || CAMERA_STATE_META.no_signal;
-
-  useEffect(()=>{
-    const videoEl = videoRef.current;
-    if (!videoEl || !streamUrl) return undefined;
-    setPlayerError('');
-    let cancelled = false;
-
-    const handleNativeError = () => {
-      if (!cancelled) {
-        setPlayerError('영상 스트림 대기 중');
-      }
-    };
-
-    if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
-      videoEl.src = streamUrl;
-      videoEl.addEventListener('error', handleNativeError);
-      videoEl.play().catch(()=>{});
-      return () => {
-        cancelled = true;
-        videoEl.removeEventListener('error', handleNativeError);
-      };
-    }
-
-    // Fallback: attach URL directly if browser or proxy handles HLS/MP4
-    videoEl.src = streamUrl;
-    videoEl.addEventListener('error', handleNativeError);
-    videoEl.play().catch(()=>{});
-    return () => {
-      cancelled = true;
-      videoEl.removeEventListener('error', handleNativeError);
-    };
-  },[streamUrl, reloadTick]);
-
-  const badge = <span className={`mvp-cam-badge ${meta.badgeClass}`}>
-    {stateKey==='running'?<Video size={13}/>:<VideoOff size={13}/>}
-    {meta.label}
-  </span>;
-  const body = <div className="mvp-camera-body">
-      <div className="mvp-camera-viewport">
-        <video
-          ref={videoRef}
-          muted
-          autoPlay
-          playsInline
-          controls={!compact&&!embedded}
-          poster={LOGO_FULL}
-        />
-        <div className="mvp-camera-hud">
-          <span>CAM-01 · 5-STAND TCM LINE</span>
-          <span>{meta.label}</span>
-        </div>
-        {playerError&&<div className="mvp-camera-overlay">
-          <Camera size={22}/>
-          <b>{playerError}</b>
-        </div>}
-      </div>
-
-      <div className="mvp-camera-meta">
-        <div>
-          <small>가동 감지 판정 (OpenCV)</small>
-          <b>{meta.label}</b>
-          <span>{meta.desc}</span>
-        </div>
-        <div>
-          <small>프레임 변화 점수 / 임계값</small>
-          <b>{cameraStatus?.motion_score!=null?fmtNum(cameraStatus.motion_score):'—'} {cameraStatus?.threshold!=null?`/ ${fmtNum(cameraStatus.threshold)}`:''}</b>
-        </div>
-        <div>
-          <small>최근 상태 변경 시각</small>
-          <b>{fmtDate(cameraStatus?.updated_at || cameraStatus?.changed_at)}</b>
-        </div>
-      </div>
-    </div>;
-
-  if (embedded) return <div className="mvp-camera-embedded">
-    <div className="mvp-camera-embedded-bar">
-      <span className="mvp-camera-embedded-title"><Camera size={15} aria-hidden="true"/> 설비 카메라 · CAM-01</span>
-      <div className="mvp-camera-badges">
-        {badge}
-        <button type="button" className="mvp-text-btn" onClick={()=>setReloadTick(t=>t+1)}>영상 재연결</button>
-        {onOpenFull&&<button type="button" className="mvp-text-btn" onClick={onOpenFull}>확대 보기 →</button>}
-      </div>
-    </div>
-    {body}
-  </div>;
-
-  return <section className={`mvp-panel mvp-camera-panel ${compact?'compact':''}`}>
-    <div className="mvp-panel-head">
+const SideNav = React.memo(function SideNav({tab, onTab, user, domains, cameraLabel, alarmCount, approvalCount}) {
+  // 값을 낱개로 받아야 React.memo가 동작한다 (객체로 받으면 매번 새 객체라 늘 다시 그림)
+  const badges = {camera: cameraLabel, alarms: alarmCount, approvals: approvalCount};
+  // 'all'은 권한 표시용 값이라 화면에는 '전 분야'로 보여 준다
+  const scoped = (domains||[]).filter(d => d !== 'all');
+  const domainText = scoped.length ? scoped.map(d => DOMAIN_LABEL[d] || d).join(' · ') : '전 분야';
+  const role = ROLE_LABEL[user.role] || user.role;
+  return <nav className="mvp-sidebar" aria-label="주 메뉴">
+    {NAV_SECTIONS.map(([section, items]) => {
+      const visible = items.filter(it => !it.show || it.show(user));
+      if (!visible.length) return null;
+      return <React.Fragment key={section}>
+        <div className="mvp-side-label" aria-hidden="true">{section}</div>
+        {visible.map(({id, label, Icon, badge}) => {
+          const active = tab === id;
+          const value = badge ? badges[badge] : null;
+          return <button key={id} type="button" className={active ? 'active' : ''} aria-current={active ? 'page' : undefined} onClick={() => onTab(id)}>
+            <Icon aria-hidden="true"/>{label}
+            {value != null && value !== '' && <em>{value}</em>}
+          </button>;
+        })}
+      </React.Fragment>;
+    })}
+    <div className="mvp-side-user" title={`${user.username} · ${role} · ${domainText}`}>
+      <span className="mvp-side-avatar" aria-hidden="true">{String(user.username || '?').slice(0, 1).toUpperCase()}</span>
       <div>
-        <span className="mvp-eyebrow">EQUIPMENT CAMERA · LIVE MONITORING</span>
-        <h2>설비 카메라 실시간 보기 및 가동 감지</h2>
-      </div>
-      <div className="mvp-camera-badges">
-        {badge}
-        <button type="button" className="mvp-text-btn" onClick={()=>setReloadTick(t=>t+1)}>영상 재연결</button>
-        {compact&&onOpenFull&&<button type="button" className="mvp-text-btn" onClick={onOpenFull}>확대 보기 →</button>}
+        <b>{user.username}</b>
+        <small>{role} · {domainText}</small>
       </div>
     </div>
-
-    {body}
-  </section>;
-}
+  </nav>;
+});
 
 function AlarmDetail({alarm,onClose}) {
   const [detail,setDetail]=useState(null);
@@ -772,7 +711,9 @@ export default function MvpDashboard() {
     // 정지 중에는 매초 같은 값이 온다 → 내용이 같으면 이전 객체를 그대로 둬서 화면을 다시 그리지 않는다
     setReplay(old=>sameReplay(old,value)?old:value);
   },[]);
-  const [cameraStatus,setCameraStatus]=useState({state:'no_signal'});
+  const [cameras,setCameras]=useState([]);   // 스탠드 카메라 목록 (/api/cameras)
+  // 지금 재생 중인 코일의 스탠드별 불량 강도 (/api/replay/now) — 3D·카메라 화면에 불량을 보여 준다
+  const [replayNow,setReplayNow]=useState(null);
   const [alarms,setAlarms]=useState([]);
   const [nextBefore,setNextBefore]=useState(null);
   const [loadingMore,setLoadingMore]=useState(false);
@@ -898,7 +839,7 @@ export default function MvpDashboard() {
     const results=await Promise.allSettled([
       api('/health',{signal}),
       api(`/alarms?${alarmQuery.toString()}`,{signal}),
-      api('/camera/status',{signal})
+      api('/cameras',{signal})
     ]);
     if(signal?.aborted)return;
     if(results[0].status==='fulfilled')setHealth(results[0].value);
@@ -928,12 +869,10 @@ export default function MvpDashboard() {
       });
       setNextBefore(v.next_before??null);
     }
-    if(results[2].status==='fulfilled'){
-      setCameraStatus(results[2].value || {state:'no_signal'});
-    }else{
-      // 카메라 API가 아직 없는 서버(404)이거나 일시 오류여도 경보 화면에는 영향을 주지 않음 → '신호 없음'으로만 표시
-      setCameraStatus({state:'no_signal'});
-    }
+    // 카메라 목록: 내용이 같으면 이전 배열을 그대로 둬서 3초마다 화면을 다시 그리지 않는다
+    // 카메라 API가 없는 서버(404)이거나 일시 오류여도 경보 화면에는 영향을 주지 않음 → '신호 없음'으로만 표시
+    const nextCams=results[2].status==='fulfilled'&&Array.isArray(results[2].value?.items)?results[2].value.items:[];
+    setCameras(old=>JSON.stringify(old)===JSON.stringify(nextCams)?old:nextCams);
     const coreFailed=results.slice(0,2).find(x=>x.status==='rejected');
     if(coreFailed){
       const e=coreFailed.reason;
@@ -965,7 +904,11 @@ export default function MvpDashboard() {
       if(document.visibilityState==='hidden'){timer=setTimeout(tick,1000);return;} // 백그라운드 탭에서는 쉬기
       const started=Date.now(), seq=++replaySeq.current;
       controller=new AbortController();
-      try{const r=await api('/replay',{signal:controller.signal});if(active)applyReplay(r,seq);}
+      try{
+        const [r,now]=await Promise.all([api('/replay',{signal:controller.signal}),api('/replay/now',{signal:controller.signal}).catch(()=>null)]);
+        if(active)applyReplay(r,seq);
+        if(active&&now)setReplayNow(old=>JSON.stringify(old)===JSON.stringify(now)?old:now);
+      }
       catch{/* 연결 오류는 3초 주기 조회의 상태 표시가 담당 */}
       finally{if(active)timer=setTimeout(tick,Math.max(200,1000-(Date.now()-started)));}
     };
@@ -1127,6 +1070,16 @@ export default function MvpDashboard() {
       alarmCount:related.length,activeAlarmCount:activeCount,latestAlarm:latest||null};
   }),[alarms]);
   const latestAlarms=useMemo(()=>alarms.slice(0,8),[alarms]);
+  const postCameraState=useCallback((stand,state,ratio)=>{
+    const no=Number(String(stand).slice(1));
+    if(!no)return;
+    api(`/cameras/${no}/status`,{method:'POST',body:JSON.stringify({state,motion_ratio:Math.max(0,Math.min(1,Number(ratio)||0))})}).catch(()=>{});
+  },[]);
+  // 지금 선택한 스탠드의 카메라 (없으면 첫 카메라) — 헤더·패널·탭의 카메라 상태는 모두 이 카메라 기준
+  const cameraStatus=useMemo(()=>{
+    const no=Number(String(selectedStand).slice(1));
+    return cameras.find(c=>c.stand===no)||cameras[0]||{state:'no_signal'};
+  },[cameras,selectedStand]);
   const selectedStandAlarms=useMemo(()=>alarms.filter(a=>Number(a.stand)===Number(String(selectedStand).slice(1))),[alarms,selectedStand]);
   const panelStandAlarms=useMemo(()=>standPanelId?alarms.filter(a=>Number(a.stand)===Number(standPanelId.slice(1))):[],[alarms,standPanelId]);
 
@@ -1153,7 +1106,7 @@ export default function MvpDashboard() {
         <span className="mvp-divider">|</span>
         <span>파일 5 재생 · Row {row}</span>
         <span className="mvp-divider">|</span>
-        <span>카메라: {camMeta.label}</span>
+        <span>{`카메라 ${cameraStatus?.stand?`S${cameraStatus.stand}`:''}: ${camMeta.label}`}</span>
       </div>
       <div className="mvp-header-actions">
         <select
@@ -1236,28 +1189,7 @@ export default function MvpDashboard() {
       </div>
     </header>
     <div className="mvp-body">
-      <aside className="mvp-sidebar">
-        <div className="mvp-side-label">MONITORING</div>
-        <button type="button" className={tab==='overview'?'active':''} onClick={()=>setTab('overview')}><Activity/>통합 모니터링</button>
-        <button type="button" className={tab==='stands'?'active':''} onClick={()=>setTab('stands')}><Wrench/>스탠드별 상세</button>
-        {canViewCamera(user)&&<button type="button" className={tab==='camera'?'active':''} onClick={()=>setTab('camera')}><Camera/>설비 카메라 <em>{camMeta.label}</em></button>}
-        <button type="button" className={tab==='quality'?'active':''} onClick={()=>setTab('quality')}><Activity/>데이터 품질</button>
-        <button type="button" className={tab==='rolls'?'active':''} onClick={()=>setTab('rolls')}><Database/>작업롤 참조 현황</button>
-        <button type="button" className={tab==='alarms'?'active':''} onClick={()=>setTab('alarms')}><AlertTriangle/>경보 및 조치 이력 <em>{alarmCount}</em></button>
-        <div className="mvp-side-label">ANALYSIS</div>
-        <button type="button" className={tab==='reports'?'active':''} onClick={()=>setTab('reports')}><BarChart3/>분석 산출물</button>
-        <div className="mvp-side-label">WORKFLOW</div>
-        <button type="button" className={tab==='handover'?'active':''} onClick={()=>setTab('handover')}><ClipboardList/>근무 인수인계</button>
-        {canApprove(user)&&<button type="button" className={tab==='approvals'?'active':''} onClick={()=>setTab('approvals')}><ShieldCheck/>교체 요청 승인 <em>{approvals.length}</em></button>}
-        <div className="mvp-side-label">SETTINGS</div>
-        <button type="button" className={tab==='settings'?'active':''} onClick={()=>setTab('settings')}><Settings/>알림 설정</button>
-        {canManageUsers(user)&&<button type="button" className={tab==='accounts'?'active':''} onClick={()=>setTab('accounts')}><Users/>계정 관리</button>}
-        <div className="mvp-side-user">
-          <b>{ROLE_LABEL[user.role]||user.role}</b>
-          <span>{user.username}</span>
-          <small>{userDomains.length?userDomains.map(d=>DOMAIN_LABEL[d]||d).join(' · '):'전 분야 권한'}</small>
-        </div>
-      </aside>
+      <SideNav tab={tab} onTab={setTab} user={user} domains={userDomains} cameraLabel={camMeta.label} alarmCount={alarmCount} approvalCount={approvals.length}/>
       <main className="mvp-main">
         <div className="mvp-page-head">
           <div>
@@ -1294,8 +1226,8 @@ export default function MvpDashboard() {
             onViewChange={changeEquipView}
             showCamera={canViewCamera(user)}
             camMeta={camMeta}
-            scene={<StandScene3D stands={standSummaries} selected={selectedStand} onSelect={setSelectedStand} onOpen={setStandPanelId} running={isPlaying} playSpeed={Number(replay?.speed??speed)||1} connected={Boolean(health?.status==='ok'||health?.db==='ok')}/>}
-            camera={<EquipmentCameraPanel cameraStatus={cameraStatus} embedded onOpenFull={()=>setTab('camera')}/>}
+            scene={<StandScene3D stands={standSummaries} selected={selectedStand} onSelect={setSelectedStand} onOpen={setStandPanelId} running={isPlaying} playSpeed={Number(replay?.speed??speed)||1} connected={Boolean(health?.status==='ok'||health?.db==='ok')} defects={replayNow?.stands}/>}
+            camera={<CameraPanel embedded selectedStand={selectedStand} onSelectStand={setSelectedStand} standDefects={replayNow?.stands} row={replayNow?.row_num??replay?.row_num} simTime={replayNow?.sim_time??replay?.sim_time} running={isPlaying} connected={Boolean(health?.status==='ok'||health?.db==='ok')} playSpeed={Number(replay?.speed??speed)||1} stands={standSummaries} cameras={cameras} onCvChange={postCameraState} onOpenFull={()=>setTab('camera')}/>}
             stands={standSummaries}
             selectedStand={selectedStand}
             onSelectStand={setSelectedStand}
@@ -1318,7 +1250,7 @@ export default function MvpDashboard() {
           </section>
         </>}
 
-        {tab==='camera'&&canViewCamera(user)&&<EquipmentCameraPanel cameraStatus={cameraStatus}/>}
+        {tab==='camera'&&canViewCamera(user)&&<CameraPanel selectedStand={selectedStand} onSelectStand={setSelectedStand} standDefects={replayNow?.stands} row={replayNow?.row_num??replay?.row_num} simTime={replayNow?.sim_time??replay?.sim_time} running={isPlaying} connected={Boolean(health?.status==='ok'||health?.db==='ok')} playSpeed={Number(replay?.speed??speed)||1} stands={standSummaries} cameras={cameras} onCvChange={postCameraState}/>}
         {tab==='reports'&&<ReportsPanel api={api} user={user} replay={replay} labels={REPORT_LABELS}/>}
 
         {tab==='stands'&&<section className="mvp-panel">

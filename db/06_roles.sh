@@ -11,6 +11,8 @@ GRANT USAGE ON SCHEMA tcm TO coldguard_api, coldguard_cam;
 -- API: 읽기 전용
 GRANT SELECT ON tcm.dataset, tcm.domain, tcm.product, tcm.role, tcm.coil, tcm.roll, tcm.coil_stand,
                 tcm.rule, tcm.model_run, tcm.judgment, tcm.report, tcm.camera_status TO coldguard_api;
+-- API: 브라우저 CV가 낸 카메라 가동 판정 기록 (상태가 바뀔 때만)
+GRANT INSERT ON tcm.camera_status TO coldguard_api;
 -- API: 경보 생성(재생 중) + 상태·최신 판정·TEST 숨김
 GRANT SELECT, INSERT ON tcm.alarm TO coldguard_api;
 GRANT UPDATE (status, latest_judgment_id, deleted_at, updated_at) ON tcm.alarm TO coldguard_api;
