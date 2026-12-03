@@ -446,6 +446,20 @@ def alarms(status: Optional[Literal['all', 'open', 'acknowledged', 'in_progress'
     return {'items': items, 'next_before': items[-1]['alarm_id'] if len(items) == limit else None, 'row_num': upto}
 
 
+@app.get('/api/alarms/summary', tags=['경보'], summary='미확인 경보 수 (메뉴 배지용, 내 담당 분야·재생 위치까지)')
+def alarms_summary(user: dict = Depends(current_user)):
+    # 목록(/api/alarms)은 100건씩 끊어 받으므로, 배지 숫자는 서버에서 따로 센다
+    upto = replay.current()
+    with db() as conn:
+        rows = conn.execute(
+            'SELECT x.domain, count(*) AS n FROM (' + ALARM_SQL + """
+                AND a.status = 'open' AND (%(domains)s::text[] IS NULL OR a.domain = ANY(%(domains)s::text[]))) x
+             GROUP BY x.domain""",
+            {'upto': upto, 'data_id': DATA_ID, 'domains': domain_filter(user)}).fetchall()
+    by_domain = {r['domain']: r['n'] for r in rows}
+    return {'open': sum(by_domain.values()), 'by_domain': by_domain, 'row_num': upto}
+
+
 def get_alarm(conn, alarm_id: int, upto: int, user: dict) -> dict:
     r = conn.execute(ALARM_SQL + ' AND a.alarm_id = %(alarm_id)s',
                      {'upto': upto, 'data_id': DATA_ID, 'alarm_id': alarm_id}).fetchone()
@@ -558,6 +572,36 @@ def post_action(body: ActionIn, user: dict = Depends(current_user)):
     except psycopg.Error as e:
         raise db_error(e)
     return {'action_id': row['action_id'], 'alarm_id': body.alarm_id, 'alarm_status': status, 'created_at': row['created_at']}
+
+
+class AckAllIn(BaseModel):
+    domain: Optional[Literal['workroll', 'bearing', 'electrical', 'reduction']] = Field(None, description='비우면 내 담당 분야 전체')
+    alarm_ids: Optional[list[int]] = Field(None, max_length=500, description='비우면 조건에 맞는 미확인 경보 전부')
+
+
+@app.post('/api/actions/acknowledge-all', tags=['조치'], summary='미확인 경보 일괄 확인 (경보마다 확인 조치를 한 건씩 기록)')
+def acknowledge_all(body: AckAllIn, user: dict = Depends(current_user)):
+    if user['role'] not in ACT_ROLES:
+        raise ApiError(403, 'forbidden', '조치 권한이 없습니다')
+    upto = replay.current()
+    # 한 문장(한 트랜잭션)으로 넣는다: 경보마다 트리거가 상태를 '확인 완료'로 바꾸고,
+    # 그사이 다른 사람이 먼저 처리한 경보가 있으면 전부 취소되고 409 (화면에서 새로고침 후 다시)
+    try:
+        with db() as conn:
+            rows = conn.execute(
+                """INSERT INTO tcm.action (alarm_id, user_id, basis_judgment_id, action_type)
+                   SELECT x.alarm_id, %(user_id)s, x.latest_judgment_id, 'acknowledge' FROM (""" + ALARM_SQL + """
+                       AND a.status = 'open'
+                       AND (%(domains)s::text[] IS NULL OR a.domain = ANY(%(domains)s::text[]))
+                       AND (%(domain)s::text IS NULL OR a.domain = %(domain)s::text)
+                       AND (%(ids)s::bigint[] IS NULL OR a.alarm_id = ANY(%(ids)s::bigint[]))
+                       ORDER BY a.alarm_id LIMIT 500) x
+                   RETURNING alarm_id""",
+                {'upto': upto, 'data_id': DATA_ID, 'user_id': user['user_id'], 'domains': domain_filter(user),
+                 'domain': body.domain, 'ids': body.alarm_ids}).fetchall()
+    except psycopg.Error as e:
+        raise db_error(e)
+    return {'acknowledged': len(rows), 'alarm_ids': [r['alarm_id'] for r in rows]}
 
 
 # ---------- 승인 ----------

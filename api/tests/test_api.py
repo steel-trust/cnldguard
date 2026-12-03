@@ -337,3 +337,31 @@ def test_user_create_validates_input(login):
     assert admin.post('/api/users', json={'username': 'x', 'role': 'viewer', 'domains': ['all'], 'password': 'pytest-pw-1'}).status_code == 422
     assert admin.post('/api/users', json={'username': 'pytest_bad', 'role': 'viewer', 'domains': [], 'password': 'pytest-pw-1'}).status_code == 400
     assert admin.post('/api/users', json={'username': 'pytest_bad', 'role': 'viewer', 'domains': ['roll'], 'password': 'pytest-pw-1'}).status_code == 400
+
+
+# ---------- 미확인 경보 수 · 일괄 확인 ----------
+def test_alarm_summary_counts_open(login, goto):
+    goto(110)
+    c = login('operator01')
+    s = c.get('/api/alarms/summary').json()
+    assert s['open'] == len(items(c, 'status=open&limit=500')) and sum(s['by_domain'].values()) == s['open']
+    b = login('bearing01').get('/api/alarms/summary').json()
+    assert set(b['by_domain']) <= {'bearing'}          # 담당 분야만 센다
+
+
+def test_acknowledge_all(login, goto):
+    goto(110)
+    c = login('operator01')
+    opens = items(c, 'status=open&limit=500')
+    target = find_alarm(opens, 'bearing', stand=2)
+    other = find_alarm(opens, 'electrical')
+    assert target and other
+    # 조회자는 못 하고, 다른 분야 담당이 남의 분야 경보를 골라도 건드리지 않는다
+    assert login('viewer01').post('/api/actions/acknowledge-all', json={}).status_code == 403
+    r = login('bearing01').post('/api/actions/acknowledge-all', json={'alarm_ids': [other['alarm_id']]})
+    assert r.status_code == 200 and r.json()['acknowledged'] == 0
+    before = c.get('/api/alarms/summary').json()['open']
+    r = c.post('/api/actions/acknowledge-all', json={'alarm_ids': [target['alarm_id']]})
+    assert r.status_code == 200 and r.json()['alarm_ids'] == [target['alarm_id']]
+    assert c.get('/api/alarms/summary').json()['open'] == before - 1
+    assert c.get(f"/api/alarms/{target['alarm_id']}").json()['alarm']['status'] == 'acknowledged'

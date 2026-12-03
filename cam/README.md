@@ -64,6 +64,7 @@ python cam\detector.py cam\videos\s3_real.mp4 --fps 5 --csv s3_real.csv
 |---|---|
 | `detector.py` | 가동 감지 기준 구현 (OpenCV) + 영상 파일 판정 CLI |
 | `extract.py` | 실제 영상 구간 추출·변환, 샘플 프레임 |
-| `make_mock_video.py` | CV 학습용 모의 영상 (3D 화면과 무관) |
+| `make_mock_video.py` | CV 학습용 모의 영상 만들기 (3D 화면과 무관) |
+| `videos/rail_operation_mock.mp4` | 레일 가동 모의 영상 60초 (가동 → 24초 정지 → 37초 재가동). `python cam\detector.py cam\videos\rail_operation_mock.mp4 --fps 5` 로 판정 확인 |
 | `../web/src/cvLite.js` | 대시보드에서 실제로 도는 브라우저 CV |
 | `../web/src/CameraPanel.jsx` | 카메라 화면 + CV 분석 과정 표시 + 판정 기록 |

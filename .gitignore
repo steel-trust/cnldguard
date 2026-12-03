@@ -31,3 +31,6 @@ web/ios/
 
 # 내 PC에서만 쓰는 설정 (예: 포트 바꾸기)
 docker-compose.override.yml
+
+# 시연·CV 학습용 레일 가동 모의 영상 (H.264, 약 2MB) — 이 파일만 커밋
+!cam/videos/rail_operation_mock.mp4

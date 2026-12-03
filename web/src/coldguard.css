@@ -970,3 +970,40 @@ body:has(.mvp-login,.mvp-shell) {margin:0;background:#08111b;}
     box-shadow:0 -16px 16px -6px var(--mvp-panel),0 12px 0 0 var(--mvp-panel);
   }
 }
+
+/* ---------- 시스템 상태 칩 (화면 제목 오른쪽, 새로고침 옆) ---------- */
+.mvp-shell .mvp-page-head {align-items:flex-end;}
+.mvp-shell .mvp-page-tools {display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end;}
+.mvp-shell .mvp-live {display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0;padding:0;list-style:none;}
+.mvp-shell .mvp-live li {
+  display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 12px;border-radius:999px;
+  border:1px solid var(--mvp-border);background:var(--mvp-panel2);
+  color:var(--mvp-muted);font-size:12.5px;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums;
+}
+.mvp-shell .mvp-live li i {width:8px;height:8px;border-radius:50%;background:currentColor;}
+.mvp-shell .mvp-live li.ok {color:var(--cg-accent-2);border-color:#3fd2b540;}
+.mvp-shell .mvp-live li.ok i {box-shadow:0 0 0 3px #3fd2b526,0 0 8px var(--cg-accent-2);}
+.mvp-shell .mvp-live li.warn {color:#e4ad55;border-color:#e4ad5540;}
+.mvp-shell .mvp-live li.off {color:var(--mvp-muted);}
+.mvp-shell .mvp-live li span {color:var(--mvp-text);font-weight:600;}
+.mvp-shell .mvp-page-tools .mvp-refresh {height:34px;padding:0 12px;display:inline-flex;align-items:center;gap:6px;}
+@media(max-width:720px){
+  .mvp-shell .mvp-page-head {flex-wrap:wrap;align-items:flex-start;}
+  .mvp-shell .mvp-page-tools {width:100%;justify-content:space-between;flex-wrap:nowrap;}
+  .mvp-shell .mvp-live {flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;}
+  .mvp-shell .mvp-live::-webkit-scrollbar {display:none;}
+  .mvp-shell .mvp-live li {height:30px;padding:0 10px;font-size:11.5px;}
+  .mvp-shell .mvp-page-tools .mvp-refresh {height:34px;width:34px;padding:0;justify-content:center;}
+}
+
+/* ---------- 경보 목록: 미확인 일괄 확인 ---------- */
+.mvp-shell .mvp-ack-all {
+  display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 13px;border-radius:10px;
+  border:1px solid #7cc4ff55;background:#7cc4ff1a;color:var(--mvp-accent);font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap;
+}
+.mvp-shell button.mvp-ack-all:hover {background:#7cc4ff2e;}
+.mvp-shell .mvp-ack-all.done {border-color:var(--mvp-border);background:transparent;color:var(--mvp-muted);font-weight:600;cursor:default;}
+.mvp-shell .mvp-ack-all.confirm {height:auto;min-height:34px;padding:5px 6px 5px 12px;flex-wrap:wrap;gap:8px;color:var(--mvp-text);cursor:default;white-space:normal;}
+.mvp-shell .mvp-ack-all.confirm button {height:28px;padding:0 12px;border-radius:8px;border:1px solid var(--mvp-border);background:var(--mvp-panel2);color:var(--mvp-text);font-weight:700;cursor:pointer;}
+.mvp-shell .mvp-ack-all.confirm button.primary {background:var(--mvp-accent);border-color:var(--mvp-accent);color:#06121f;}
+.mvp-shell .mvp-ack-all.confirm button:disabled {opacity:.6;cursor:wait;}
