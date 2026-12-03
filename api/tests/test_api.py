@@ -18,6 +18,14 @@ def test_health_needs_no_login(app_module, world):
     assert r.json()['status'] == 'ok' and r.json()['judgments'] > 0
 
 
+def test_camera_status_needs_login_and_has_state(app_module, world, login):
+    from fastapi.testclient import TestClient
+    assert TestClient(app_module.app).get('/api/camera/status').status_code == 401
+    r = login('operator01').get('/api/camera/status')
+    assert r.status_code == 200
+    assert r.json()['state'] in ('running', 'stopped', 'no_signal')
+
+
 def test_alarms_need_login(app_module, world):
     from fastapi.testclient import TestClient
     r = TestClient(app_module.app).get('/api/alarms')
@@ -105,6 +113,19 @@ def test_alarm_detail_has_trend_and_actions(login, goto):
     assert body['trend'] and all(t['stand'] == 2 for t in body['trend'])
     assert max(t['row_num'] for t in body['trend']) <= 110
     assert isinstance(body['actions'], list)
+
+
+def test_alarm_detail_trend_is_recent_and_ordered(login, goto, app_module, monkeypatch):
+    # 추이는 DB에서 최근 TREND_POINTS개만 가져와 시간순으로 돌려준다
+    goto(160)
+    c = login('operator01')
+    a = find_alarm(items(c), 'bearing', stand=2)
+    full = c.get(f"/api/alarms/{a['alarm_id']}").json()['trend']
+    monkeypatch.setattr(app_module, 'TREND_POINTS', 5)
+    short = c.get(f"/api/alarms/{a['alarm_id']}").json()['trend']
+    rows = [t['row_num'] for t in short]
+    assert rows == sorted(rows) and len(short) == min(5, len(full))
+    assert short == full[-len(short):]
 
 
 def test_judgment_detail_has_other_stands_and_raw(login, goto):

@@ -28,7 +28,7 @@ const BASE_SURFACE_SPEED = 1.15; // 재생 1배속일 때 S1 롤 표면 속도 (
  *
  * playSpeed: 재생 배속. 스탠드별 speed 값이 없으면 이 배속으로 롤·레일·코일을 돌린다.
  */
-export default function StandScene3D({ stands = [], selected, onSelect, onOpen, running = false, connected = false, playSpeed = 1 }) {
+function StandScene3D({ stands = [], selected, onSelect, onOpen, running = false, connected = false, playSpeed = 1 }) {
   const mount = useRef(null);
   const api = useRef({});
   const popover = useRef(null);
@@ -49,12 +49,19 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
       return undefined;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.7));
+    // 터치 기기(휴대폰·태블릿)는 화면 밀도가 높아 픽셀 수가 많다 → 상한을 조금 낮춰 GPU 부담을 줄인다
+    const coarsePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, coarsePointer ? 1.5 : 1.7));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // 그림자는 매 프레임 다시 계산하지 않는다. 움직이는 것은 축 기준으로 도는 원통(롤·코일)과
+    // 그림자를 만들지 않는 표시(castShadow:false)뿐이라 그림자 모양이 바뀌지 않는다.
+    // 선택 테두리처럼 그림자에 영향을 주는 변화가 있을 때만 needsUpdate로 다시 계산한다.
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
     renderer.setClearColor(0xffffff, 0); // 배경은 CSS(흰색)가 담당
     host.appendChild(renderer.domElement);
 
@@ -81,6 +88,8 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
     const fitFull = cornersOf(FIT_FULL);
     const fitStands = cornersOf(FIT_STANDS);
     const view = { aspect: 2.2, zoom: 1, panX: 0, panY: 0, base: null };
+    // 렌더 필요 표시: 화면이 바뀌는 일(확대·이동·크기 변경·선택·상태 변화)이 있을 때만 true
+    let dirty = true;
     const ZOOM_MIN = 0.7; // 100% 아래로 줄이면 코일까지 라인 전체가 보인다
     const ZOOM_MAX = 3.5;
     const applyView = () => {
@@ -100,6 +109,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
       camera.top = cy + h / 2;
       camera.bottom = cy - h / 2;
       camera.updateProjectionMatrix();
+      dirty = true;
     };
     const setView = (aspect = view.aspect) => {
       view.aspect = aspect;
@@ -667,6 +677,9 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
     let active = true;
     let previousFrame = performance.now();
     const surface = [0, 0, 0, 0, 0]; // 스탠드별 현재 롤 표면 속도 (부드럽게 가감속)
+    let lastStateKey = '';
+    let lastRender = 0;
+    const PULSE_INTERVAL = 1000 / 20;   // 정지 중 경보 깜빡임만 있을 때는 초당 20번이면 충분
 
     const animate = (now = performance.now()) => {
       if (!active) return;
@@ -674,6 +687,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
       const t = now * 0.006;
       const dt = Math.max(0, Math.min(0.05, (now - previousFrame) / 1000));
       previousFrame = now;
+      // 다른 탭·백그라운드: 브라우저가 requestAnimationFrame 자체를 멈추므로 따로 처리하지 않는다
       const moving = api.current.running && api.current.connected && !document.hidden;
       const play = Math.max(0.25, Math.min(8, Number(api.current.playSpeed) || 1));
 
@@ -718,7 +732,12 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
       coils[0].spin.rotation.z -= (segSpeed[0] / coils[0].radius) * dt;
       coils[1].spin.rotation.z -= (segSpeed[segSpeed.length - 1] / coils[1].radius) * dt;
 
-      // 4) 상태 표시
+      // 4) 상태 표시 — 상태·선택·호버·연결이 바뀌었을 때만 다시 칠하고 그림자도 그때만 갱신
+      const connectedNow = Boolean(api.current.connected);
+      const stateKey = `${connectedNow}|${api.current.selected}|${api.current.hovered}|${current.map(x => x?.status).join(',')}`;
+      const stateChanged = stateKey !== lastStateKey;
+      if (stateChanged) { lastStateKey = stateKey; dirty = true; renderer.shadowMap.needsUpdate = true; }
+      let pulsing = false;
       standsGroup.forEach((group, i) => {
         const stand = current[i];
         if (!stand) return;
@@ -728,7 +747,9 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
         const emphasized = chosen || hovered;
         indicatorMats[i].color.setHex(statusColor);
         indicatorMats[i].emissive.setHex(statusColor);
-        indicatorMats[i].emissiveIntensity = stand.status === 'warning' && api.current.connected ? 0.9 + 0.6 * Math.sin(t) : 0.6;
+        const warn = stand.status === 'warning' && connectedNow;
+        if (warn) pulsing = true;
+        indicatorMats[i].emissiveIntensity = warn ? 0.9 + 0.6 * Math.sin(t) : 0.6;
         highlightMats[i].color.setHex(emphasized ? 0x1677d2 : statusColor);
         highlightMats[i].emissive.setHex(emphasized ? 0x1677d2 : statusColor);
         highlightMats[i].emissiveIntensity = chosen ? 1.1 : hovered ? 0.9 : stand.status === 'warning' ? 0.7 : 0.25;
@@ -737,7 +758,17 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
         nameplates[i](emphasized, statusColor, !api.current.connected ? STATUS_SHORT.pending : STATUS_SHORT[stand.status] || STATUS_SHORT.pending);
       });
 
-      renderer.render(scene, camera);
+      // 5) 그릴 필요가 있을 때만 그린다
+      //    - 롤·스트립이 움직이는 중: 매 프레임
+      //    - 정지 + 경보 깜빡임만: 초당 20번
+      //    - 아무 변화 없음: 그리지 않음 (예전에는 정지 화면도 초당 60번 그렸다)
+      const animating = surface.some(v => v !== 0);
+      const due = animating || dirty || (pulsing && now - lastRender >= PULSE_INTERVAL);
+      if (due) {
+        renderer.render(scene, camera);
+        lastRender = now;
+        dirty = false;
+      }
       frameId = requestAnimationFrame(animate);
     };
     animate();
@@ -872,3 +903,6 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
     </section>
   );
 }
+
+// 부모(대시보드)가 매초 다시 그려져도 props가 같으면 이 컴포넌트는 건너뛴다
+export default React.memo(StandScene3D);
