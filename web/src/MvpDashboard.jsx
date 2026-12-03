@@ -93,10 +93,12 @@ const fmtNum = value => {
   return Number(value).toLocaleString('ko-KR',{maximumFractionDigits:4});
 };
 
+// 담당 분야 목록. 'all'(전 분야)은 빈 목록 = 제한 없음으로 돌려준다
+// ('all'을 그대로 두면 분야 선택지에 'all'이 나오고, 경보 분야 비교에서 전 분야 담당이 조치 버튼을 못 받는다)
 const domainsFor = user => {
-  if (Array.isArray(user?.domains) && user.domains.length) return user.domains;
-  if (typeof user?.domain === 'string' && user.domain) return [user.domain];
-  return [];
+  const list = Array.isArray(user?.domains) && user.domains.length ? user.domains
+    : typeof user?.domain === 'string' && user.domain ? [user.domain] : [];
+  return list.includes('all') ? [] : list;
 };
 
 const permissionsFor = user => {
@@ -365,6 +367,7 @@ const NAV_SECTIONS = [
 
 const SideNav = React.memo(function SideNav({tab, onTab, user, domains, cameraLabel, alarmCount, approvalCount}) {
   // 값을 낱개로 받아야 React.memo가 동작한다 (객체로 받으면 매번 새 객체라 늘 다시 그림)
+  // 숫자 배지는 0이면 안 그린다 (검토할 것이 없으면 표시 없음, 1부터 나타나 늘고 줄어듦)
   const badges = {camera: cameraLabel, alarms: alarmCount, approvals: approvalCount};
   // 'all'은 권한 표시용 값이라 화면에는 '전 분야'로 보여 준다
   const scoped = (domains||[]).filter(d => d !== 'all');
@@ -381,7 +384,7 @@ const SideNav = React.memo(function SideNav({tab, onTab, user, domains, cameraLa
           const value = badge ? badges[badge] : null;
           return <button key={id} type="button" className={active ? 'active' : ''} aria-current={active ? 'page' : undefined} onClick={() => onTab(id)}>
             <Icon aria-hidden="true"/>{label}
-            {value != null && value !== '' && <em>{value}</em>}
+            {value != null && value !== '' && value !== 0 && <em>{typeof value === 'number' && value > 99 ? '99+' : value}</em>}
           </button>;
         })}
       </React.Fragment>;
@@ -395,6 +398,31 @@ const SideNav = React.memo(function SideNav({tab, onTab, user, domains, cameraLa
     </div>
   </nav>;
 });
+
+// 미확인 경보 일괄 확인: 한 번 누르면 확인 질문, 한 번 더 누르면 처리 (실수로 누르는 것 방지)
+function AckAllButton({user, domain, count, onDone}) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setConfirming(false); }, [domain, count]);
+  if (!canAct(user)) return <span className="mvp-muted">내 권한 분야 · 재생 위치까지</span>;
+  if (!count) return <span className="mvp-ack-all done">미확인 경보 없음</span>;
+  async function run() {
+    setBusy(true);
+    try {
+      const r = await api('/actions/acknowledge-all', {method: 'POST', body: JSON.stringify(domain ? {domain} : {})});
+      onDone?.(r?.acknowledged ?? 0, null);
+    } catch (e) { onDone?.(0, e.message); }
+    finally { setBusy(false); setConfirming(false); }
+  }
+  if (!confirming) return <button type="button" className="mvp-ack-all" onClick={() => setConfirming(true)}>
+    <UserCheck size={15} aria-hidden="true"/>미확인 {count}건 일괄 확인
+  </button>;
+  return <span className="mvp-ack-all confirm" role="group" aria-label="일괄 확인 확인">
+    <span>{`${domain ? DOMAIN_LABEL[domain] + ' ' : ''}미확인 ${count}건을 모두 '확인 완료'로 기록할까요?`}</span>
+    <button type="button" className="primary" disabled={busy} onClick={run}>{busy ? '처리 중…' : '확인'}</button>
+    <button type="button" disabled={busy} onClick={() => setConfirming(false)}>취소</button>
+  </span>;
+}
 
 function AlarmDetail({alarm,onClose}) {
   const [detail,setDetail]=useState(null);
@@ -727,6 +755,8 @@ export default function MvpDashboard() {
   // 시스템 알림: 본문에 고정하지 않고 오른쪽 위에 잠깐 띄운 뒤, 종 아이콘의 '시스템' 탭에 쌓는다
   const [sysNotices,setSysNotices]=useState([]);
   const [flash,setFlash]=useState(null);
+  // 미확인(open) 경보 수: 목록은 100건씩이라 서버에서 센 값을 쓴다 (/api/alarms/summary)
+  const [alarmSummary,setAlarmSummary]=useState(null);
   const [readSysAt,setReadSysAt]=useState(0);
   const [notifTab,setNotifTab]=useState('alarms');
   const flashTimer=useRef(null);
@@ -839,7 +869,8 @@ export default function MvpDashboard() {
     const results=await Promise.allSettled([
       api('/health',{signal}),
       api(`/alarms?${alarmQuery.toString()}`,{signal}),
-      api('/cameras',{signal})
+      api('/cameras',{signal}),
+      api('/alarms/summary',{signal})
     ]);
     if(signal?.aborted)return;
     if(results[0].status==='fulfilled')setHealth(results[0].value);
@@ -873,6 +904,10 @@ export default function MvpDashboard() {
     // 카메라 API가 없는 서버(404)이거나 일시 오류여도 경보 화면에는 영향을 주지 않음 → '신호 없음'으로만 표시
     const nextCams=results[2].status==='fulfilled'&&Array.isArray(results[2].value?.items)?results[2].value.items:[];
     setCameras(old=>JSON.stringify(old)===JSON.stringify(nextCams)?old:nextCams);
+    if(results[3].status==='fulfilled'){
+      const sm=results[3].value;
+      setAlarmSummary(old=>old&&old.open===sm.open&&JSON.stringify(old.by_domain)===JSON.stringify(sm.by_domain)?old:sm);
+    }
     const coreFailed=results.slice(0,2).find(x=>x.status==='rejected');
     if(coreFailed){
       const e=coreFailed.reason;
@@ -1093,6 +1128,7 @@ export default function MvpDashboard() {
   const state=replay?.state||'—';
   const isPlaying=['playing','running','play'].includes(String(state).toLowerCase());
   const camMeta=CAMERA_STATE_META[normalizeCameraState(cameraStatus)]||CAMERA_STATE_META.no_signal;
+  const apiOk=Boolean(health?.status==='ok'||health?.db==='ok');
   const title=tab==='overview'?'통합 모니터링':tab==='alarms'?'경보 및 조치 이력':tab==='approvals'?'교체 요청 승인':tab==='quality'?'데이터 품질 모니터링':tab==='rolls'?'작업롤 참조 현황':tab==='camera'?'설비 카메라 실시간 보기':tab==='reports'?'분석 산출물':tab==='handover'?'근무 교대 인수인계':tab==='settings'?'알림 설정':tab==='accounts'?'계정 관리':'스탠드별 상세';
 
   const selectedStandSummary=standSummaries.find(x=>x.id===selectedStand)||standSummaries[0];
@@ -1100,14 +1136,6 @@ export default function MvpDashboard() {
   return <div className="mvp-shell">
     <header className="mvp-header">
       <Brand/>
-      <div className="mvp-header-status">
-        <i className={health?.status==='ok'||health?.db==='ok'?'ok':''}/>
-        <span>{health?'API 연결 정상':'API 확인 중'}</span>
-        <span className="mvp-divider">|</span>
-        <span>파일 5 재생 · Row {row}</span>
-        <span className="mvp-divider">|</span>
-        <span>{`카메라 ${cameraStatus?.stand?`S${cameraStatus.stand}`:''}: ${camMeta.label}`}</span>
-      </div>
       <div className="mvp-header-actions">
         <select
           className="mvp-header-domain-select"
@@ -1189,14 +1217,28 @@ export default function MvpDashboard() {
       </div>
     </header>
     <div className="mvp-body">
-      <SideNav tab={tab} onTab={setTab} user={user} domains={userDomains} cameraLabel={camMeta.label} alarmCount={alarmCount} approvalCount={approvals.length}/>
+      <SideNav tab={tab} onTab={setTab} user={user} domains={userDomains} cameraLabel={camMeta.label} alarmCount={alarmSummary?.open??0} approvalCount={approvals.length}/>
       <main className="mvp-main">
         <div className="mvp-page-head">
           <div>
             <span className="mvp-eyebrow">OPERATIONAL OVERVIEW · {filterDomain==='all'?'ALL DOMAINS':(DOMAIN_LABEL[filterDomain]||filterDomain)}</span>
             <h1>{title}</h1>
           </div>
-          <button type="button" className="mvp-refresh" onClick={()=>refresh()} aria-label="새로고침" title="새로고침"><RefreshCw size={16} aria-hidden="true"/><span className="mvp-refresh-label">새로고침</span></button>
+          <div className="mvp-page-tools">
+            {/* 시스템 상태: 헤더 가운데에서 옮겨 와, 지금 보고 있는 화면 제목 옆에 칩으로 둔다 */}
+            <ul className="mvp-live" aria-label="시스템 상태">
+              <li className={apiOk?'ok':'warn'} title={apiOk?'API·DB 연결 정상':'API 연결 확인 중'}><i aria-hidden="true"/>API {apiOk?'정상':'확인 중'}</li>
+              <li className={isPlaying?'ok':'warn'} title={isPlaying?'데이터 재생 중':'데이터 재생 일시정지'}>
+                {isPlaying?<CirclePlay size={14} aria-hidden="true"/>:<CirclePause size={14} aria-hidden="true"/>}
+                <span>파일 5 · Row {fmtNum(row)}</span>
+              </li>
+              <li className={camMeta.badgeClass} title={`설비 카메라 (CV): ${camMeta.label}`}>
+                <Camera size={14} aria-hidden="true"/>
+                <span>{`${cameraStatus?.stand?`S${cameraStatus.stand} `:''}${camMeta.label}`}</span>
+              </li>
+            </ul>
+            <button type="button" className="mvp-refresh" onClick={()=>refresh()} aria-label="새로고침" title="새로고침"><RefreshCw size={16} aria-hidden="true"/><span className="mvp-refresh-label">새로고침</span></button>
+          </div>
         </div>
 
         {tab==='overview'&&<>
@@ -1294,7 +1336,11 @@ export default function MvpDashboard() {
         </section>}
 
         {tab==='alarms'&&<section className="mvp-panel">
-          <div className="mvp-panel-head"><div><span className="mvp-eyebrow">ALARM MANAGEMENT</span><h2>경보 목록</h2></div><span className="mvp-muted">내 권한 분야 · 재생 위치까지</span></div>
+          <div className="mvp-panel-head"><div><span className="mvp-eyebrow">ALARM MANAGEMENT</span><h2>경보 목록</h2></div>
+            <AckAllButton user={user} domain={filterDomain==='all'?null:filterDomain}
+              count={filterDomain==='all'?(alarmSummary?.open??0):(alarmSummary?.by_domain?.[filterDomain]??0)}
+              onDone={(n,err)=>{if(err)pushNotice('error',`일괄 확인 실패: ${err}`);else pushNotice('info',`미확인 경보 ${n}건을 확인 처리했습니다`);refresh().catch(()=>{});}}/>
+          </div>
           <div className="mvp-filters">
             <label><Search size={16}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="경보·모델 검색"/></label>
             <select value={filterStatus} onChange={e=>setFilterStatus(e.target.value)}><option value="all">전체 상태</option><option value="open">미확인</option><option value="acknowledged">확인 완료</option><option value="in_progress">조치 중</option><option value="done">조치 완료</option></select>
