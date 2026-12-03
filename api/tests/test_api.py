@@ -24,6 +24,38 @@ def test_camera_status_needs_login_and_has_state(app_module, world, login):
     r = login('operator01').get('/api/camera/status')
     assert r.status_code == 200
     assert r.json()['state'] in ('running', 'stopped', 'no_signal')
+    assert r.json()['stand'] == 1      # stand 없이 부르면 첫 카메라(S1)
+    r3 = login('operator01').get('/api/camera/status?stand=3')
+    assert r3.status_code == 200 and r3.json()['stand'] == 3
+
+
+def test_cameras_one_per_stand(login):
+    r = login('operator01').get('/api/cameras')
+    assert r.status_code == 200
+    items = r.json()['items']
+    assert [c['stand'] for c in items] == [1, 2, 3, 4, 5]
+    assert all(c['state'] in ('running', 'stopped', 'no_signal') for c in items)
+
+
+def test_replay_now_is_current_coil_only(login, goto):
+    goto(110)
+    r = login('operator01').get('/api/replay/now')
+    assert r.status_code == 200
+    body = r.json()
+    assert body['row_num'] == 110 and sorted(body['stands']) == ['S1', 'S2', 'S3', 'S4', 'S5']
+    assert all(0 <= v <= 1 for s in body['stands'].values() for v in s.values())
+    assert all(0 < it['intensity'] for it in body['items'] if it['decision'] == 'inspect')
+
+
+def test_camera_status_post_saves_only_changes(login):
+    c = login('operator01')
+    first = c.post('/api/cameras/2/status', json={'state': 'running', 'motion_ratio': 0.04}).json()['saved']
+    again = c.post('/api/cameras/2/status', json={'state': 'running', 'motion_ratio': 0.05}).json()['saved']
+    assert again is False                     # 같은 상태는 다시 쓰지 않는다
+    assert c.get('/api/camera/status?stand=2').json()['state'] == 'running'
+    assert c.post('/api/cameras/2/status', json={'state': 'stopped'}).json()['saved'] is True
+    assert c.post('/api/cameras/9/status', json={'state': 'stopped'}).status_code == 400
+    assert first in (True, False)
 
 
 def test_alarms_need_login(app_module, world):
