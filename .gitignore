@@ -34,3 +34,7 @@ docker-compose.override.yml
 
 # 시연·CV 학습용 레일 가동 모의 영상 (H.264, 약 2MB) — 이 파일만 커밋
 !cam/videos/rail_operation_mock.mp4
+
+# CV 모델 학습 결과물 (커밋 금지)
+runs/
+*.pt
