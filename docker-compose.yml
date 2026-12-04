@@ -57,6 +57,48 @@ services:
       - "8080:80"            # 브라우저: http://localhost:8080 (같은 네트워크의 다른 PC는 http://<이 PC IP>:8080)
     depends_on:
       - api
+ 
+# ── Airflow 3 (로컬 실습·시연용) ──
+  # 켜기: docker compose --profile airflow up -d --build  →  http://localhost:8081
+  airflow-db:
+    image: postgres:17
+    profiles: ["airflow"]
+    environment:
+      POSTGRES_DB: airflow
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD}
+    volumes:
+      - airflow_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  airflow:
+    build: ./airflow
+    profiles: ["airflow"]
+    command: standalone
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PASSWORD}@airflow-db:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__DEFAULT_TIMEZONE: Asia/Seoul
+      AIRFLOW_CONN_COLDGUARD_DB: '{"conn_type": "postgres", "host": "db", "port": 5432, "schema": "coldguard", "login": "${POSTGRES_USER}", "password": "${POSTGRES_PASSWORD}"}'
+      COLDGUARD_DB_USER: ${POSTGRES_USER}
+      COLDGUARD_DB_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags:ro
+      - ./demo:/demo:ro
+      - ./scripts:/scripts:ro
+    ports:
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      airflow-db:
+        condition: service_healthy
 
 volumes:
   pgdata:
+  airflow_pgdata:

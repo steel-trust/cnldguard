@@ -28,7 +28,19 @@ const BASE_SURFACE_SPEED = 1.15; // 재생 1배속일 때 S1 롤 표면 속도 (
  *
  * playSpeed: 재생 배속. 스탠드별 speed 값이 없으면 이 배속으로 롤·레일·코일을 돌린다.
  */
-export default function StandScene3D({ stands = [], selected, onSelect, onOpen, running = false, connected = false, playSpeed = 1 }) {
+// 불량 외관 (모델이 '점검'으로 판정한 코일에서만, 강도 0~1 — /api/replay/now)
+//   작업롤: 롤 표면이 녹슨 색으로 변하고 손상 자국 + 붉은 발광
+//   베어링: 초크(축받이)가 주황색으로 과열 + 열기 + 스탠드 진동
+//   전기  : 모터 발광 깜빡임 + 스파크 + 롤 회전 흔들림
+//   압하  : 스탠드를 나온 판이 물결 모양으로 출렁임
+// 멈춰 있을 때(재생 정지)는 효과도 움직이지 않는다 → 카메라 CV가 '정지'로 판정할 수 있다
+const DEFECT_DOMAINS = ['workroll', 'bearing', 'electrical', 'reduction'];
+const C_RUST = new THREE.Color(0x8d5a45);
+const C_HOT = new THREE.Color(0xe0661f);
+
+// variant='camera': 같은 3D 모델을 선택한 스탠드 앞 카메라 시점(원근)으로 그린다. 매 프레임 onFrame(canvas)으로 넘겨 CV가 분석한다
+function StandScene3D({ stands = [], selected, onSelect, onOpen, running = false, connected = false, playSpeed = 1,
+  defects = null, variant = 'overview', cameraStand = 'S1', onFrame = null }) {
   const mount = useRef(null);
   const api = useRef({});
   const popover = useRef(null);
@@ -41,25 +53,36 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
     const host = mount.current;
     if (!host) return undefined;
 
+    const isCam = api.current.variant === 'camera';
     let renderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+      // 카메라 시점은 그린 화면을 CV가 바로 읽으므로 그리기 버퍼를 남겨 둔다
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: !isCam, powerPreference: 'high-performance', preserveDrawingBuffer: isCam });
     } catch {
       setError(true);
       return undefined;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.7));
+    // 터치 기기(휴대폰·태블릿)는 화면 밀도가 높아 픽셀 수가 많다 → 상한을 조금 낮춰 GPU 부담을 줄인다
+    const coarsePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, coarsePointer ? 1.5 : 1.7));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.setClearColor(0xffffff, 0); // 배경은 CSS(흰색)가 담당
+    // 그림자는 매 프레임 다시 계산하지 않는다. 움직이는 것은 축 기준으로 도는 원통(롤·코일)과
+    // 그림자를 만들지 않는 표시(castShadow:false)뿐이라 그림자 모양이 바뀌지 않는다.
+    // 선택 테두리처럼 그림자에 영향을 주는 변화가 있을 때만 needsUpdate로 다시 계산한다.
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
+    if (isCam) renderer.setClearColor(0x111a24, 1);   // 카메라: 어두운 공장 실내
+    else renderer.setClearColor(0xffffff, 0);         // 배경은 CSS(흰색)가 담당
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
     scene.background = null;
+    if (isCam) scene.fog = new THREE.Fog(0x111a24, 18, 40);
     // 금속(크롬 롤·강철 코일)이 검게 보이지 않도록 스튜디오 반사 환경을 입힌다
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
@@ -68,7 +91,19 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
     pmrem.dispose();
 
     // 비스듬한 위쪽 시점: 스탠드 사이 공간으로 롤 몸통과 레일이 보이도록 한다.
-    const camera = new THREE.OrthographicCamera(-43, 43, 18.5, -18.5, 0.1, 220);
+    const camera = isCam ? new THREE.PerspectiveCamera(31, 16 / 9, 0.1, 200) : new THREE.OrthographicCamera(-43, 43, 18.5, -18.5, 0.1, 220);
+    // 카메라 시점: 조작측 앞 비스듬한 위에서 스탠드 하나를 크게 (CCTV 설치 위치 느낌)
+    let camIndex = -1;
+    const placeCamera = () => {
+      const i = Math.max(0, Math.min(4, Number(String(api.current.cameraStand || 'S1').slice(1)) - 1));
+      if (i === camIndex) return false;
+      camIndex = i;
+      const x = STAND_X[i];
+      camera.position.set(x + 6.4, 6.6, 13.6);
+      camera.lookAt(x + 0.7, 2.7, -0.4);
+      dirty = true;
+      return true;
+    };
     // 화면 맞춤 범위: 넓은 화면은 코일까지 라인 전체, 좁은 화면은 S1~S5 중심으로 크게
     const FIT_FULL = new THREE.Box3(new THREE.Vector3(-27.8, -0.2, -5.4), new THREE.Vector3(27.8, 8.0, 3.6));
     const FIT_STANDS = new THREE.Box3(new THREE.Vector3(-19.6, -0.2, -5.4), new THREE.Vector3(19.6, 8.0, 3.6));
@@ -81,9 +116,12 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
     const fitFull = cornersOf(FIT_FULL);
     const fitStands = cornersOf(FIT_STANDS);
     const view = { aspect: 2.2, zoom: 1, panX: 0, panY: 0, base: null };
+    // 렌더 필요 표시: 화면이 바뀌는 일(확대·이동·크기 변경·선택·상태 변화)이 있을 때만 true
+    let dirty = true;
     const ZOOM_MIN = 0.7; // 100% 아래로 줄이면 코일까지 라인 전체가 보인다
     const ZOOM_MAX = 3.5;
     const applyView = () => {
+      if (isCam) return;
       const b = view.base;
       if (!b) return;
       const w = b.width / view.zoom;
@@ -100,9 +138,17 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
       camera.top = cy + h / 2;
       camera.bottom = cy - h / 2;
       camera.updateProjectionMatrix();
+      dirty = true;
     };
     const setView = (aspect = view.aspect) => {
       view.aspect = aspect;
+      if (isCam) {
+        camera.aspect = aspect;
+        camera.updateProjectionMatrix();
+        camIndex = -1;
+        placeCamera();
+        return;
+      }
       camera.position.set(9, 19, 46);
       camera.lookAt(0, 2.6, -0.6);
       camera.updateMatrixWorld(true);
@@ -252,6 +298,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
     const rollerCapGeo = new THREE.CylinderGeometry(0.1, 0.1, STRIP_W + 1.1, 12);
     const tableRollers = []; // { mesh, seg }
     const stripTextures = [];
+    const stripMeshes = [];  // 구간별 판 (압하 이상이면 물결 판으로 바꿔 보여 준다)
 
     // 스트립 표면 텍스처: 가로 결 + 파란 기준선 (움직임이 눈에 보이도록)
     const stripCanvas = document.createElement('canvas');
@@ -310,6 +357,14 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
       strip.position.set(cx, PASS_LINE - 0.01, 0);
       strip.receiveShadow = true;
       factory.add(strip);
+      // 압하 이상용 물결 판 (평소엔 숨김): 같은 텍스처를 써서 판이 흐르는 모습은 그대로
+      const waveGeo = new THREE.PlaneGeometry(length, STRIP_W, 72, 1);
+      const wave = new THREE.Mesh(waveGeo, new THREE.MeshStandardMaterial({ map: texture, metalness: 0.75, roughness: 0.25, side: THREE.DoubleSide }));
+      wave.rotation.x = -Math.PI / 2;
+      wave.position.set(cx, PASS_LINE + 0.03, 0);
+      wave.visible = false;
+      factory.add(wave);
+      stripMeshes.push({ strip, wave, base: Float32Array.from(waveGeo.attributes.position.array), x0, length, phase: 0, amp: 0 });
     });
 
     // 스탠드 안: 판이 상·하 작업롤 사이(롤 바이트)를 지나 다음 레일로 이어진다
@@ -378,6 +433,26 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
     // ---------- 스탠드 ----------
     const rollSets = [];
     const standsGroup = [];
+    const defectParts = [];   // 스탠드별 불량 표현용 재질·부품
+
+    // 발광 점(열기·스파크)용 둥근 텍스처
+    const glowTexture = (inner, outer) => {
+      const c = document.createElement('canvas'); c.width = c.height = 64;
+      const g = c.getContext('2d'), grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+      grad.addColorStop(0, inner); grad.addColorStop(0.35, outer); grad.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+      const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    };
+    const heatTex = glowTexture('rgba(255,236,180,1)', 'rgba(255,110,20,0.75)');
+    const sparkTex = glowTexture('rgba(255,255,255,1)', 'rgba(140,220,255,0.8)');
+    const spotMat = metal(0x3a241a, 0.2, 0.9, { emissive: 0x6a1500, emissiveIntensity: 0.6 });
+    const fxSprite = (parent, tex, position, scale) => {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+      sp.position.set(...position); sp.scale.set(scale, scale, 1); sp.visible = false; sp.userData.fx = true;
+      parent.add(sp);
+      return sp;
+    };
     const clickable = [];
     const indicatorMats = [];
     const highlightMats = [];
@@ -487,24 +562,57 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
       // 베이스(솔플레이트)
       addBox(group, [5.0, 0.36, 6.0], [0, 0.18, -0.3], materials.base);
 
+      // 스탠드마다 따로 쓰는 재질 (불량이 난 스탠드만 색이 바뀌도록)
+      const wrMat = materials.workRoll.clone();
+      const chockMat = materials.chock.clone();
+      const motorMat = materials.motor.clone();
+      const parts = { wrMat, chockMat, motorMat, spots: [], heat: [], sparks: [], sm: { workroll: 0, bearing: 0, electrical: 0, reduction: 0 } };
+
       // 하우징 기둥·상부 틀 없이 롤 스택만 드러나는 오픈 구조: 하부 빔 + 초크 + 롤
       for (const z of [HOUSING_Z, -HOUSING_Z]) {
         addBox(group, [4.42, 0.45, 0.8], [0, 0.55, z], materials.housingDark);
         // 초크(베어링 블록): 구동측은 통 블록, 조작측은 좌우로 나눈 블록이라 롤 끝면이 보인다
         ROLL_Y.forEach((y, j) => {
           const r = j === 0 || j === 3 ? BACKUP_R : WORK_R;
-          if (z < 0) addBox(group, [2.9, r * 1.55, 0.62], [0, y, z], materials.chock);
-          else for (const sx of [-1, 1]) addBox(group, [0.42, r * 1.45, 0.62], [sx * (r * 0.62 + 0.42), y, z], materials.chock);
+          if (z < 0) addBox(group, [2.9, r * 1.55, 0.62], [0, y, z], chockMat);
+          else for (const sx of [-1, 1]) addBox(group, [0.42, r * 1.45, 0.62], [sx * (r * 0.62 + 0.42), y, z], chockMat);
         });
       }
 
       // 롤
       const rollR = [BACKUP_R, WORK_R, WORK_R, BACKUP_R];
-      const rollM = [materials.backupRoll, materials.workRoll, materials.workRoll, materials.backupRoll];
+      const rollM = [materials.backupRoll, wrMat, wrMat, materials.backupRoll];
       rollSets.push(ROLL_Y.map((y, j) => makeRoll(group, y, rollR[j], rollM[j], j === 1 || j === 2)));
+      // 작업롤 손상 자국 (평소엔 숨김, 롤과 함께 회전)
+      [1, 2].forEach(j => {
+        const pivot = rollSets[i][j].pivot;
+        [0.5, 1.7, 2.6, 3.9, 5.1].forEach((a, k) => {
+          const spot = addBox(pivot, [0.2, 0.05, 0.42 + 0.12 * (k % 2)], [Math.sin(a) * WORK_R, Math.cos(a) * WORK_R, -1.2 + k * 0.6], spotMat, { castShadow: false });
+          spot.rotation.z = -a; spot.visible = false;
+          parts.spots.push(spot);
+        });
+      });
+      // 베어링 열기: 작업롤 초크 앞뒤
+      for (const y of [ROLL_Y[1], ROLL_Y[2]]) {
+        for (const sx of [-1, 1]) parts.heat.push(fxSprite(group, heatTex, [sx * (WORK_R * 0.62 + 0.42), y, HOUSING_Z + 0.45], 1.5));
+        parts.heat.push(fxSprite(group, heatTex, [0, y, -HOUSING_Z - 0.45], 1.9));
+      }
 
       // 구동측 피니언 스탠드 + 모터
-      addBox(group, [1.8, 2.3, 1.3], [0, PASS_LINE, -5.0], materials.motor);
+      addBox(group, [1.8, 2.3, 1.3], [0, PASS_LINE, -5.0], motorMat);
+      // 조작측 구동 제어반 (카메라·개요 화면에서 잘 보이는 앞쪽): 전기 이상이면 경고등·화면 깜빡임 + 단자 스파크
+      const panelMat = metal(0x3a4a5c, 0.4, 0.55);
+      const screenMat = new THREE.MeshStandardMaterial({ color: 0x0d2a3a, emissive: 0x1aa0d8, emissiveIntensity: 0.35, metalness: 0.1, roughness: 0.4 });
+      const lampMat = new THREE.MeshStandardMaterial({ color: 0x3a5a3a, emissive: 0x22c55e, emissiveIntensity: 0.6 });
+      addBox(group, [0.9, 1.5, 0.45], [2.05, 0.95, HOUSING_Z + 0.85], panelMat);
+      addBox(group, [0.62, 0.42, 0.04], [2.05, 1.3, HOUSING_Z + 1.09], screenMat, { castShadow: false });
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.13, 16, 12), lampMat);
+      lamp.position.set(2.05, 1.85, HOUSING_Z + 0.85); group.add(lamp);
+      parts.screenMat = screenMat; parts.lampMat = lampMat;
+      for (let k = 0; k < 10; k++) parts.sparks.push(fxSprite(group, sparkTex, [1.75 + 0.07 * k, 0.75, HOUSING_Z + 1.12], 0.45));
+      parts.motorGlow = fxSprite(group, sparkTex, [2.05, 1.3, HOUSING_Z + 1.2], 2.4);
+      parts.motorGlowBack = fxSprite(group, sparkTex, [0, PASS_LINE + 0.2, -4.2], 3.2);
+      defectParts.push(parts);
       addBox(group, [1.95, 0.25, 1.45], [0, PASS_LINE + 1.25, -5.0], materials.motorCap);
       addBox(group, [2.0, 0.5, 1.5], [0, 0.25, -5.0], materials.base);
 
@@ -569,6 +677,21 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
       });
       return { x0, length, marks, phase: 0, seg };
     });
+
+    // 카메라 시점 꾸미기: 어두운 공장 바닥·뒷벽, 화면용 표시(이름표·화살표·선택 테두리)는 숨김 — 실제 카메라처럼
+    if (isCam) {
+      materials.pad.color.setHex(0x3b4653);
+      materials.padEdge.color.setHex(0x2a333d);
+      const wallMat = metal(0x253241, 0.2, 0.85);
+      addBox(factory, [70, 14, 0.4], [0, 7, -9.5], wallMat, { castShadow: false });
+      for (let x = -30; x <= 30; x += 6) addBox(factory, [0.5, 14, 0.6], [x, 7, -9.1], metal(0x1b2531, 0.4, 0.6), { castShadow: false });
+      addBox(factory, [70, 0.3, 0.7], [0, 9.5, -9.0], materials.yellow, { castShadow: false });
+      const lampMat = new THREE.MeshBasicMaterial({ color: 0xfff3d6 });
+      for (let x = -28; x <= 28; x += 7) addBox(factory, [2.2, 0.12, 0.5], [x, 12.5, -6], lampMat, { castShadow: false });
+      scene.traverse(o => { if (o.isSprite && !o.userData.fx) o.visible = false; });
+      flowMarks.forEach(z => z.marks.forEach(m => { m.userData.hidden = true; m.visible = false; }));
+      highlightMats.forEach(m => { m.opacity = 0; });
+    }
 
     const ray = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
@@ -641,6 +764,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
     };
 
     const moveHandler = (ev) => { if (pointerDrag(ev)) return; pointerMove(ev); };
+    if (!isCam) {
     renderer.domElement.addEventListener('pointerdown', pointerDown);
     renderer.domElement.addEventListener('pointerup', pointerUp);
     renderer.domElement.addEventListener('wheel', wheel, { passive: false });
@@ -651,6 +775,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
     renderer.domElement.addEventListener('pointercancel', pointerUp);
     window.addEventListener('blur', pointerLeave);
     window.addEventListener('scroll', pointerLeave, true);
+    }
 
     const resize = () => {
       pointerLeave();
@@ -667,13 +792,18 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
     let active = true;
     let previousFrame = performance.now();
     const surface = [0, 0, 0, 0, 0]; // 스탠드별 현재 롤 표면 속도 (부드럽게 가감속)
+    let lastStateKey = '';
+    let lastRender = 0;
+    const PULSE_INTERVAL = 1000 / 20;   // 정지 중 경보 깜빡임만 있을 때는 초당 20번이면 충분
 
     const animate = (now = performance.now()) => {
       if (!active) return;
+      if (isCam && document.hidden) { frameId = requestAnimationFrame(animate); return; }
       const current = api.current.stands || [];
       const t = now * 0.006;
       const dt = Math.max(0, Math.min(0.05, (now - previousFrame) / 1000));
       previousFrame = now;
+      // 다른 탭·백그라운드: 브라우저가 requestAnimationFrame 자체를 멈추므로 따로 처리하지 않는다
       const moving = api.current.running && api.current.connected && !document.hidden;
       const play = Math.max(0.25, Math.min(8, Number(api.current.playSpeed) || 1));
 
@@ -681,7 +811,9 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
       for (let i = 0; i < 5; i++) {
         const raw = Number(current[i]?.speed);
         const fromData = Number.isFinite(raw) && raw > 0 ? Math.min(raw, 25) * 0.12 : null;
-        const target = moving ? (fromData ?? BASE_SURFACE_SPEED * SPEED_RATIO[i] * Math.sqrt(play)) : 0;
+        const el = defectParts[i].sm.electrical;
+        const jitter = 1 + 0.35 * el * Math.sin(now * 0.03 + i);          // 전기 이상: 회전 속도 흔들림
+        const target = moving ? (fromData ?? BASE_SURFACE_SPEED * SPEED_RATIO[i] * Math.sqrt(play)) * jitter : 0;
         surface[i] += (target - surface[i]) * Math.min(1, dt * 3);
         if (Math.abs(surface[i]) < 0.0005) surface[i] = 0;
 
@@ -710,7 +842,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
         zone.marks.forEach((mark, j) => {
           const local = (zone.phase + (j + 0.5) * zone.length / zone.marks.length) % zone.length;
           mark.position.x = zone.x0 + local;
-          mark.visible = v > 0.01 && local > 0.4 && local < zone.length - 0.4;
+          mark.visible = !mark.userData.hidden && v > 0.01 && local > 0.4 && local < zone.length - 0.4;
         });
       });
 
@@ -718,7 +850,85 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
       coils[0].spin.rotation.z -= (segSpeed[0] / coils[0].radius) * dt;
       coils[1].spin.rotation.z -= (segSpeed[segSpeed.length - 1] / coils[1].radius) * dt;
 
-      // 4) 상태 표시
+      // 3-1) 불량 외관 — 강도는 부드럽게 바뀌고, 멈춰 있으면 깜빡임·스파크·진동·물결도 멈춘다
+      const fx = api.current.defects || {};
+      const pulseT = moving ? now : 0;
+      let defectActive = false;
+      let fxChanging = false;
+      defectParts.forEach((parts, i) => {
+        const want = fx[`S${i + 1}`] || {};
+        DEFECT_DOMAINS.forEach(d => {
+          const target = Math.max(0, Math.min(1, Number(want[d]) || 0));
+          if (parts.sm[d] !== target) fxChanging = true;
+          // 재생 중엔 부드럽게 바뀌고, 멈춰 있으면 바로 바뀐다 (멈춘 설비 화면이 움직이면 CV가 가동으로 오판)
+          parts.sm[d] = moving ? parts.sm[d] + (target - parts.sm[d]) * Math.min(1, dt * 5) : target;
+          if (Math.abs(parts.sm[d] - target) < 0.002) parts.sm[d] = target;
+        });
+        const { workroll: wr, bearing: br, electrical: el } = parts.sm;
+        if (wr + br + el + parts.sm.reduction > 0.01) defectActive = true;
+        const pulse = 0.5 + 0.5 * Math.sin(pulseT * 0.012 + i);
+        // 작업롤: 크롬 → 녹슨 색 + 붉은 발광, 손상 자국
+        parts.wrMat.color.setHex(0xe9eef3).lerp(C_RUST, wr);
+        parts.wrMat.metalness = 1.0 - 0.6 * wr; parts.wrMat.roughness = 0.14 + 0.5 * wr;
+        parts.wrMat.emissive.setHex(0xff2200); parts.wrMat.emissiveIntensity = wr * (0.25 + 0.35 * pulse);
+        parts.spots.forEach(sp => { sp.visible = wr > 0.05; });
+        // 베어링: 초크 과열(주황 발광) + 열기 + 진동
+        parts.chockMat.color.setHex(0x4b5866).lerp(C_HOT, br);
+        parts.chockMat.emissive.setHex(0xff4a00); parts.chockMat.emissiveIntensity = br * (1.0 + 0.8 * pulse);
+        parts.heat.forEach((sp, k) => {
+          sp.visible = br > 0.05;
+          sp.material.opacity = br * (0.55 + 0.35 * Math.sin(pulseT * 0.009 + k));
+          const sc = 1.4 + 0.5 * br + 0.15 * Math.sin(pulseT * 0.007 + k);
+          sp.scale.set(sc, sc, 1);
+        });
+        const shake = moving ? 0.045 * br : 0;
+        standsGroup[i].position.x = STAND_X[i] + shake * Math.sin(now * 0.19 + i);
+        standsGroup[i].position.y = shake * 0.6 * Math.sin(now * 0.23 + i * 2);
+        // 전기: 모터 발광 깜빡임 + 스파크
+        const blink = moving ? (Math.sin(now * 0.035 + i) > 0 ? 1 : 0.25) : 0.6;
+        parts.motorMat.emissive.setHex(0x3cc8ff); parts.motorMat.emissiveIntensity = el * 1.6 * blink;
+        for (const g of [parts.motorGlow, parts.motorGlowBack]) { g.visible = el > 0.05; g.material.opacity = el * 0.6 * blink; }
+        // 제어반: 평소 초록 등 + 푸른 화면 → 전기 이상이면 붉은 경고등 깜빡임 + 화면 붉게
+        parts.lampMat.emissive.setHex(el > 0.05 ? 0xff2a2a : 0x22c55e);
+        parts.lampMat.emissiveIntensity = el > 0.05 ? 2.4 * blink : 0.6;
+        parts.screenMat.emissive.setHex(el > 0.05 ? 0xff3b30 : 0x1aa0d8);
+        parts.screenMat.emissiveIntensity = el > 0.05 ? 0.6 + 1.0 * blink * el : 0.35;
+        parts.sparks.forEach((sp, k) => {
+          const on = el > 0.05 && moving && Math.random() < 0.25 + 0.5 * el;
+          sp.visible = on;
+          if (on) {
+            sp.material.opacity = 0.6 + 0.4 * Math.random();
+            sp.position.y = 0.45 + Math.random() * 0.75;
+            sp.position.x = 1.7 + 0.07 * k + (Math.random() - 0.5) * 0.25;
+            const sc = 0.25 + Math.random() * 0.55; sp.scale.set(sc, sc, 1);
+          }
+        });
+      });
+      // 압하: 코일 단위 → 각 스탠드 출측 구간의 판이 물결친다 (구간 0은 페이오프 → S1 입측)
+      stripMeshes.forEach((seg, k) => {
+        const red = k === 0 ? 0 : defectParts[k - 1].sm.reduction;
+        seg.wave.visible = red > 0.02;
+        seg.strip.visible = !seg.wave.visible;
+        if (!seg.wave.visible) return;
+        if (moving) seg.phase += segSpeed[k] * dt * 2.2;
+        const pos = seg.wave.geometry.attributes.position;
+        for (let v = 0; v < pos.count; v++) {
+          const lx = seg.base[v * 3];                       // 판 길이 방향 (-length/2 ~ +length/2)
+          const along = lx + seg.length / 2;                // 스탠드 출구에서 떨어진 거리
+          const env = Math.min(1, along / 1.2);
+          pos.array[v * 3 + 2] = 0.17 * red * env * Math.sin(along * 3.1 - seg.phase);
+        }
+        pos.needsUpdate = true;
+      });
+      // 불량 효과가 움직이는 중(재생 중)이거나 나타나고 사라지는 중일 때만 다시 그린다
+      if ((defectActive && moving) || fxChanging) dirty = true;
+
+      // 4) 상태 표시 — 상태·선택·호버·연결이 바뀌었을 때만 다시 칠하고 그림자도 그때만 갱신
+      const connectedNow = Boolean(api.current.connected);
+      const stateKey = `${connectedNow}|${api.current.selected}|${api.current.hovered}|${current.map(x => x?.status).join(',')}`;
+      const stateChanged = stateKey !== lastStateKey;
+      if (stateChanged) { lastStateKey = stateKey; dirty = true; renderer.shadowMap.needsUpdate = true; }
+      let pulsing = false;
       standsGroup.forEach((group, i) => {
         const stand = current[i];
         if (!stand) return;
@@ -728,16 +938,41 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
         const emphasized = chosen || hovered;
         indicatorMats[i].color.setHex(statusColor);
         indicatorMats[i].emissive.setHex(statusColor);
-        indicatorMats[i].emissiveIntensity = stand.status === 'warning' && api.current.connected ? 0.9 + 0.6 * Math.sin(t) : 0.6;
+        const warn = stand.status === 'warning' && connectedNow;
+        if (warn) pulsing = true;
+        indicatorMats[i].emissiveIntensity = warn ? 0.9 + 0.6 * Math.sin(t) : 0.6;
         highlightMats[i].color.setHex(emphasized ? 0x1677d2 : statusColor);
         highlightMats[i].emissive.setHex(emphasized ? 0x1677d2 : statusColor);
         highlightMats[i].emissiveIntensity = chosen ? 1.1 : hovered ? 0.9 : stand.status === 'warning' ? 0.7 : 0.25;
-        highlightMats[i].opacity = chosen ? 0.6 : hovered ? 0.45 : 0.22;
-        selectionFrames[i].visible = emphasized;
+        highlightMats[i].opacity = isCam ? 0 : chosen ? 0.6 : hovered ? 0.45 : 0.22;
+        selectionFrames[i].visible = emphasized && !isCam;
         nameplates[i](emphasized, statusColor, !api.current.connected ? STATUS_SHORT.pending : STATUS_SHORT[stand.status] || STATUS_SHORT.pending);
       });
 
-      renderer.render(scene, camera);
+      // 5) 그릴 필요가 있을 때만 그린다
+      //    - 롤·스트립이 움직이는 중: 매 프레임
+      //    - 정지 + 경보 깜빡임만: 초당 20번
+      //    - 아무 변화 없음: 그리지 않음 (예전에는 정지 화면도 초당 60번 그렸다)
+      const animating = surface.some(v => v !== 0);
+      let switched = false;
+      if (isCam) {
+        switched = placeCamera();
+        // 카메라는 영상처럼 계속 나와야 CV가 분석할 수 있다: 움직이면 초당 30번, 멈춰 있으면 15번
+        const gap = animating || defectActive ? 1000 / 30 : 1000 / 15;
+        if (switched || now - lastRender >= gap) {
+          renderer.render(scene, camera);
+          lastRender = now;
+          dirty = false;
+          api.current.onFrame?.(renderer.domElement, { stand: `S${camIndex + 1}`, switched, now });
+        }
+      } else {
+        const due = animating || dirty || (pulsing && now - lastRender >= PULSE_INTERVAL);
+        if (due) {
+          renderer.render(scene, camera);
+          lastRender = now;
+          dirty = false;
+        }
+      }
       frameId = requestAnimationFrame(animate);
     };
     animate();
@@ -784,6 +1019,10 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
     };
   }, []);
 
+  api.current.variant = variant;
+  api.current.cameraStand = cameraStand;
+  api.current.defects = defects;
+  api.current.onFrame = onFrame;
   api.current.stands = stands;
   api.current.running = running;
   api.current.connected = connected;
@@ -820,6 +1059,12 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
     element.style.top = `${clamp(y, height - popupHeight - pad)}px`;
     element.style.visibility = 'visible';
   });
+
+  if (variant === 'camera') {
+    return <div className="mill-cam-canvas" ref={mount} role="img" aria-label={`${cameraStand} 스탠드 카메라 (3D 디지털 트윈 시점)`}>
+      {error && <div className="mill-3d-error">3D 그래픽을 사용할 수 없습니다. 브라우저의 WebGL 설정을 확인해 주세요.</div>}
+    </div>;
+  }
 
   return (
     <section className="mill-3d-panel" aria-label="5개 스탠드 3D 모니터링">
@@ -872,3 +1117,6 @@ export default function StandScene3D({ stands = [], selected, onSelect, onOpen, 
     </section>
   );
 }
+
+// 부모(대시보드)가 매초 다시 그려져도 props가 같으면 이 컴포넌트는 건너뛴다
+export default React.memo(StandScene3D);
