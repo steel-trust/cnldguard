@@ -21,7 +21,6 @@ export default defineConfig(({ mode }) => {
             allowedHosts: ['localhost', '.ts.net'],
             proxy: {
                 '/api': proxyTo,
-                '/cam': proxyTo,
             },
         },
     };

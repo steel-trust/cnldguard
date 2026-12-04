@@ -26,4 +26,10 @@ fi
 
 echo "[init] 판정 결과 적재"
 bash /scripts/load_judgment.sh /demo/db_export
+# 예전에 만든 DB(카메라 1대)도 스탠드마다 1대가 되도록 없는 카메라만 추가 (여러 번 돌아도 안전)
+echo "[init] 스탠드 카메라 5대 확인 + 카메라 판정 기록 권한"
+$PSQL -c "GRANT INSERT ON tcm.camera_status TO coldguard_api"
+$PSQL -c "INSERT INTO tcm.camera (stand, name, stream_path)
+          SELECT s, 'S' || s || ' 스탠드 카메라', 's' || s FROM generate_series(1, 5) AS s
+          WHERE NOT EXISTS (SELECT 1 FROM tcm.camera c WHERE c.stream_path = 's' || s)"
 echo "[init] 완료"

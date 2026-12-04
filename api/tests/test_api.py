@@ -18,6 +18,46 @@ def test_health_needs_no_login(app_module, world):
     assert r.json()['status'] == 'ok' and r.json()['judgments'] > 0
 
 
+def test_camera_status_needs_login_and_has_state(app_module, world, login):
+    from fastapi.testclient import TestClient
+    assert TestClient(app_module.app).get('/api/camera/status').status_code == 401
+    r = login('operator01').get('/api/camera/status')
+    assert r.status_code == 200
+    assert r.json()['state'] in ('running', 'stopped', 'no_signal')
+    assert r.json()['stand'] == 1      # stand 없이 부르면 첫 카메라(S1)
+    r3 = login('operator01').get('/api/camera/status?stand=3')
+    assert r3.status_code == 200 and r3.json()['stand'] == 3
+
+
+def test_cameras_one_per_stand(login):
+    r = login('operator01').get('/api/cameras')
+    assert r.status_code == 200
+    items = r.json()['items']
+    assert [c['stand'] for c in items] == [1, 2, 3, 4, 5]
+    assert all(c['state'] in ('running', 'stopped', 'no_signal') for c in items)
+
+
+def test_replay_now_is_current_coil_only(login, goto):
+    goto(110)
+    r = login('operator01').get('/api/replay/now')
+    assert r.status_code == 200
+    body = r.json()
+    assert body['row_num'] == 110 and sorted(body['stands']) == ['S1', 'S2', 'S3', 'S4', 'S5']
+    assert all(0 <= v <= 1 for s in body['stands'].values() for v in s.values())
+    assert all(0 < it['intensity'] for it in body['items'] if it['decision'] == 'inspect')
+
+
+def test_camera_status_post_saves_only_changes(login):
+    c = login('operator01')
+    first = c.post('/api/cameras/2/status', json={'state': 'running', 'motion_ratio': 0.04}).json()['saved']
+    again = c.post('/api/cameras/2/status', json={'state': 'running', 'motion_ratio': 0.05}).json()['saved']
+    assert again is False                     # 같은 상태는 다시 쓰지 않는다
+    assert c.get('/api/camera/status?stand=2').json()['state'] == 'running'
+    assert c.post('/api/cameras/2/status', json={'state': 'stopped'}).json()['saved'] is True
+    assert c.post('/api/cameras/9/status', json={'state': 'stopped'}).status_code == 400
+    assert first in (True, False)
+
+
 def test_alarms_need_login(app_module, world):
     from fastapi.testclient import TestClient
     r = TestClient(app_module.app).get('/api/alarms')
@@ -105,6 +145,19 @@ def test_alarm_detail_has_trend_and_actions(login, goto):
     assert body['trend'] and all(t['stand'] == 2 for t in body['trend'])
     assert max(t['row_num'] for t in body['trend']) <= 110
     assert isinstance(body['actions'], list)
+
+
+def test_alarm_detail_trend_is_recent_and_ordered(login, goto, app_module, monkeypatch):
+    # 추이는 DB에서 최근 TREND_POINTS개만 가져와 시간순으로 돌려준다
+    goto(160)
+    c = login('operator01')
+    a = find_alarm(items(c), 'bearing', stand=2)
+    full = c.get(f"/api/alarms/{a['alarm_id']}").json()['trend']
+    monkeypatch.setattr(app_module, 'TREND_POINTS', 5)
+    short = c.get(f"/api/alarms/{a['alarm_id']}").json()['trend']
+    rows = [t['row_num'] for t in short]
+    assert rows == sorted(rows) and len(short) == min(5, len(full))
+    assert short == full[-len(short):]
 
 
 def test_judgment_detail_has_other_stands_and_raw(login, goto):
@@ -284,3 +337,31 @@ def test_user_create_validates_input(login):
     assert admin.post('/api/users', json={'username': 'x', 'role': 'viewer', 'domains': ['all'], 'password': 'pytest-pw-1'}).status_code == 422
     assert admin.post('/api/users', json={'username': 'pytest_bad', 'role': 'viewer', 'domains': [], 'password': 'pytest-pw-1'}).status_code == 400
     assert admin.post('/api/users', json={'username': 'pytest_bad', 'role': 'viewer', 'domains': ['roll'], 'password': 'pytest-pw-1'}).status_code == 400
+
+
+# ---------- 미확인 경보 수 · 일괄 확인 ----------
+def test_alarm_summary_counts_open(login, goto):
+    goto(110)
+    c = login('operator01')
+    s = c.get('/api/alarms/summary').json()
+    assert s['open'] == len(items(c, 'status=open&limit=500')) and sum(s['by_domain'].values()) == s['open']
+    b = login('bearing01').get('/api/alarms/summary').json()
+    assert set(b['by_domain']) <= {'bearing'}          # 담당 분야만 센다
+
+
+def test_acknowledge_all(login, goto):
+    goto(110)
+    c = login('operator01')
+    opens = items(c, 'status=open&limit=500')
+    target = find_alarm(opens, 'bearing', stand=2)
+    other = find_alarm(opens, 'electrical')
+    assert target and other
+    # 조회자는 못 하고, 다른 분야 담당이 남의 분야 경보를 골라도 건드리지 않는다
+    assert login('viewer01').post('/api/actions/acknowledge-all', json={}).status_code == 403
+    r = login('bearing01').post('/api/actions/acknowledge-all', json={'alarm_ids': [other['alarm_id']]})
+    assert r.status_code == 200 and r.json()['acknowledged'] == 0
+    before = c.get('/api/alarms/summary').json()['open']
+    r = c.post('/api/actions/acknowledge-all', json={'alarm_ids': [target['alarm_id']]})
+    assert r.status_code == 200 and r.json()['alarm_ids'] == [target['alarm_id']]
+    assert c.get('/api/alarms/summary').json()['open'] == before - 1
+    assert c.get(f"/api/alarms/{target['alarm_id']}").json()['alarm']['status'] == 'acknowledged'

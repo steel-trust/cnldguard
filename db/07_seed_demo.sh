@@ -1,5 +1,5 @@
 #!/bin/bash
-# 07_seed_demo.sh — 시연용 계정 11개 + 카메라 1대
+# 07_seed_demo.sh — 시연용 계정 11개 + 카메라 5대
 # 비밀번호는 .env의 SEED_USER_PASSWORD 하나만 쓰고, DB에는 bcrypt 해시만 저장한다 (원문은 어디에도 남지 않음)
 set -e
 
@@ -32,8 +32,9 @@ SELECT username, crypt(:'pw', gen_salt('bf', 12)), role FROM seed;
 INSERT INTO tcm.user_scope (user_id, domain)
 SELECT u.user_id, s.domain FROM seed s JOIN tcm.app_user u USING (username);
 
--- 카메라: 모의 영상 1대 (S3 스탠드, mediamtx 경로 s3)
-INSERT INTO tcm.camera (stand, name, stream_path) VALUES (3, 'S3 스탠드 카메라 (모의 영상)', 's3');
+-- 카메라: 스탠드마다 1대 (대시보드 3D 카메라 화면 + 브라우저 CV가 상태를 기록)
+INSERT INTO tcm.camera (stand, name, stream_path)
+SELECT s, 'S' || s || ' 스탠드 카메라', 's' || s FROM generate_series(1, 5) AS s;
 SQL
 
-echo "시연 계정 11개, 카메라 1대 등록 완료"
+echo "시연 계정 11개, 카메라 5대 등록 완료"

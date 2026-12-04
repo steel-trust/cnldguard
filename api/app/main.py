@@ -11,7 +11,7 @@ import secrets
 import string
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
@@ -20,6 +20,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -36,7 +37,16 @@ SIM_STEP = timedelta(minutes=2)                          # 가상 시각: 코일
 ACT_ROLES = {'operator', 'engineer', 'lead', 'manager', 'admin'}   # viewer는 조회만
 MILEAGE_LIMIT = 120.0                                    # 작업롤 마일리지 한계(km). DB 함수 roll_status_asof와 같은 기준
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """서버 시작·종료 처리 (FastAPI 권장 방식). 종료할 때 DB 연결 풀을 닫는다"""
+    yield
+    if _pool is not None:      # 연결 풀은 처음 DB를 쓸 때 만들어진다 (get_pool 참고)
+        _pool.close()
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title='ColdGuard AI API',
     version='0.1.0-mvp',
     description='A안 MVP. 판정은 미리 적재돼 있고, 재생 위치까지만 보입니다. 시각(sim_time)은 가상 시각입니다.',
@@ -75,9 +85,33 @@ def _validation_error(_: Request, e: RequestValidationError):
     return JSONResponse(status_code=422, content={'error': {'code': 'invalid_input', 'message': '입력값을 확인하세요', 'detail': e.errors()}})
 
 
+# DB 연결 풀: 요청마다 새로 접속(TCP·인증)하지 않고 열어 둔 연결을 빌려 쓴다.
+# 처음 쓸 때 만든다(테스트처럼 startup 이벤트 없이 앱을 불러도 동작). 빌릴 때 연결이 살아 있는지 확인한다.
+_pool: Optional[ConnectionPool] = None
+_pool_lock = threading.Lock()
+
+
+def get_pool() -> ConnectionPool:
+    global _pool
+    if _pool is None:
+        with _pool_lock:
+            if _pool is None:
+                _pool = ConnectionPool(
+                    DB_DSN,
+                    min_size=int(os.getenv('DB_POOL_MIN', '1')),
+                    max_size=int(os.getenv('DB_POOL_MAX', '10')),
+                    kwargs={'row_factory': dict_row, 'connect_timeout': 3},
+                    check=ConnectionPool.check_connection,   # DB 재시작 뒤 끊긴 연결을 걸러 낸다
+                    timeout=5,                               # 빈 연결이 없거나 DB가 죽었으면 5초 뒤 오류
+                    open=True,
+                )
+    return _pool
+
+
 @contextmanager
 def db():
-    with psycopg.connect(DB_DSN, row_factory=dict_row, connect_timeout=3) as conn:
+    # 블록이 정상으로 끝나면 commit, 예외면 rollback (예전 psycopg.connect 블록과 같다)
+    with get_pool().connection() as conn:
         yield conn
 
 
@@ -209,15 +243,87 @@ def logout(request: Request):
 
 
 # ---------- 상태 ----------
+# 판정 수는 미리 적재한 값이라 거의 안 바뀐다 → 화면이 3초마다 불러도 매번 30만 행을 세지 않게 잠깐 기억한다
+JUDGMENT_COUNT_TTL = float(os.getenv('JUDGMENT_COUNT_TTL', '60'))
+_judgment_count = {'n': None, 'at': 0.0}
+
+
 @app.get('/api/health', tags=['상태'], summary='API-10 서버·DB 상태')
 def health():
     try:
         with db() as conn:
-            n = conn.execute('SELECT count(*) AS n FROM tcm.judgment j JOIN tcm.model_run m USING (run_id) '
-                             'WHERE m.is_active AND j.data_id = %s', (DATA_ID,)).fetchone()['n']
+            cached = _judgment_count['n']
+            if cached and time.monotonic() - _judgment_count['at'] < JUDGMENT_COUNT_TTL:
+                conn.execute('SELECT 1')                 # DB가 살아 있는지만 확인
+                n = cached
+            else:
+                n = conn.execute('SELECT count(*) AS n FROM tcm.judgment j JOIN tcm.model_run m USING (run_id) '
+                                 'WHERE m.is_active AND j.data_id = %s', (DATA_ID,)).fetchone()['n']
+                if n:                                    # 0이면 아직 적재 전일 수 있으니 기억하지 않는다
+                    _judgment_count.update(n=n, at=time.monotonic())
         return {'status': 'ok', 'db': 'ok', 'judgments': n, 'replay': replay.state()}
     except psycopg.Error as e:
         return JSONResponse(status_code=503, content={'status': 'error', 'db': 'down', 'message': str(e).split('\n')[0]})
+
+
+CAM_DEFAULT_THRESHOLD = 0.012   # 가동 판정 motion_ratio 기본값 (web/src/cvLite.js DEFAULT_PARAMS.threshold)
+
+
+CAMERA_SQL = """
+SELECT c.camera_id, c.stand, c.name, c.stream_path, (c.params->>'threshold')::float AS threshold,
+       s.status, s.motion_ratio, s.changed_at
+FROM tcm.camera c
+LEFT JOIN LATERAL (
+    SELECT status, motion_ratio, changed_at FROM tcm.camera_status
+    WHERE camera_id = c.camera_id ORDER BY changed_at DESC LIMIT 1) s ON true
+WHERE c.is_active AND (%(stand)s::smallint IS NULL OR c.stand = %(stand)s::smallint)
+ORDER BY c.stand NULLS LAST, c.camera_id
+"""
+
+
+def camera_out(r: dict) -> dict:
+    # 화면은 브라우저가 3D 모델로 그리고, 브라우저 CV(web/src/cvLite.js)가 판정해 POST /api/cameras/{stand}/status 로 기록한다
+    return {'state': r['status'] or 'no_signal', 'camera_id': r['camera_id'], 'stand': r['stand'],
+            'name': r['name'], 'motion_score': r['motion_ratio'],
+            'threshold': r['threshold'] if r['threshold'] is not None else CAM_DEFAULT_THRESHOLD,
+            'changed_at': r['changed_at']}
+
+
+@app.get('/api/cameras', tags=['상태'], summary='스탠드 카메라 목록과 각 가동 상태 (스탠드 순)')
+def cameras(user: dict = Depends(current_user)):
+    with db() as conn:
+        rows = conn.execute(CAMERA_SQL, {'stand': None}).fetchall()
+    return {'items': [camera_out(r) for r in rows]}
+
+
+class CameraStatusIn(BaseModel):
+    state: Literal['running', 'stopped', 'no_signal']
+    motion_ratio: Optional[float] = Field(None, ge=0, le=1)
+
+
+@app.post('/api/cameras/{stand}/status', tags=['상태'],
+          summary='카메라 가동 판정 기록 (브라우저 CV 결과). 직전 기록과 같으면 저장하지 않는다')
+def camera_status_post(stand: int, body: CameraStatusIn, user: dict = Depends(current_user)):
+    if not 1 <= stand <= 5:
+        raise ApiError(400, 'invalid_input', 'stand는 1~5')
+    # 같은 값(state)을 두 곳에 쓰므로 타입을 직접 적는다 (안 적으면 text/varchar 추측이 엇갈려 500)
+    with db() as conn:
+        row = conn.execute(
+            """INSERT INTO tcm.camera_status (camera_id, status, motion_ratio)
+               SELECT c.camera_id, %(state)s::varchar, %(ratio)s::real FROM tcm.camera c
+               LEFT JOIN LATERAL (SELECT status FROM tcm.camera_status
+                                  WHERE camera_id = c.camera_id ORDER BY changed_at DESC LIMIT 1) s ON true
+               WHERE c.stand = %(stand)s AND c.is_active AND s.status IS DISTINCT FROM %(state)s::varchar
+               RETURNING status_id""",
+            {'state': body.state, 'ratio': body.motion_ratio, 'stand': stand}).fetchone()
+    return {'saved': row is not None}
+
+
+@app.get('/api/camera/status', tags=['상태'], summary='카메라 1대의 가동 상태 (stand를 주면 그 스탠드, 없으면 첫 카메라)')
+def camera_status(stand: Optional[int] = Query(None, ge=1, le=5), user: dict = Depends(current_user)):
+    with db() as conn:
+        r = conn.execute(CAMERA_SQL + ' LIMIT 1', {'stand': stand}).fetchone()
+    return camera_out(r) if r else {'state': 'no_signal'}
 
 
 # ---------- 재생 ----------
@@ -231,6 +337,41 @@ class ReplayIn(BaseModel):
 def replay_get(user: dict = Depends(current_user)):
     replay.current()
     return replay.state()
+
+
+NOW_DOMAINS = ('workroll', 'bearing', 'electrical', 'reduction')
+
+
+def defect_intensity(decision: str, prob: Optional[float], threshold: Optional[float]) -> float:
+    """카메라 화면에 보일 불량 강도 0~1: 점검(inspect) 판정일 때만, 확률이 기준을 넘은 만큼 0.65~1.0"""
+    if decision != 'inspect':
+        return 0.0
+    thr = threshold if threshold is not None else 0.5
+    p = prob if prob is not None else 1.0
+    return round(0.65 + 0.35 * max(0.0, min(1.0, (p - thr) / max(1e-9, 1 - thr))), 3)
+
+
+@app.get('/api/replay/now', tags=['재생'], summary='지금 재생 중인 코일의 스탠드별 판정 (3D·카메라 화면의 불량 표시용, 재생 위치의 코일만)')
+def replay_now(user: dict = Depends(current_user)):
+    upto = replay.current()
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT j.domain, j.stand, j.decision, j.prob, j.score, (r.params->>'threshold')::float AS threshold
+               FROM tcm.judgment j JOIN tcm.model_run m USING (run_id) JOIN tcm.rule r USING (rule_version)
+               WHERE m.is_active AND j.data_id = %(data_id)s AND j.row_num = %(row)s
+                 AND (%(domains)s::text[] IS NULL OR j.domain = ANY(%(domains)s::text[]))""",
+            {'data_id': DATA_ID, 'row': upto, 'domains': domain_filter(user)}).fetchall()
+    stands = {f'S{s}': {d: 0.0 for d in NOW_DOMAINS} for s in range(1, 6)}
+    items = []
+    for r in rows:
+        v = defect_intensity(r['decision'], r['prob'], r['threshold'])
+        items.append({'domain': r['domain'], 'stand': r['stand'], 'decision': r['decision'],
+                      'prob': r['prob'], 'score': r['score'], 'intensity': v})
+        targets = [f"S{r['stand']}"] if r['stand'] else list(stands)      # 압하는 코일 단위 → 다섯 스탠드 모두
+        for key in targets:
+            if r['domain'] in stands[key]:
+                stands[key][r['domain']] = max(stands[key][r['domain']], v)
+    return {'row_num': upto, 'sim_time': sim_time(upto), 'stands': stands, 'items': items}
 
 
 @app.post('/api/replay', tags=['재생'], summary='API-11 재생 조작 play / pause / speed / step / seek')
@@ -305,6 +446,20 @@ def alarms(status: Optional[Literal['all', 'open', 'acknowledged', 'in_progress'
     return {'items': items, 'next_before': items[-1]['alarm_id'] if len(items) == limit else None, 'row_num': upto}
 
 
+@app.get('/api/alarms/summary', tags=['경보'], summary='미확인 경보 수 (메뉴 배지용, 내 담당 분야·재생 위치까지)')
+def alarms_summary(user: dict = Depends(current_user)):
+    # 목록(/api/alarms)은 100건씩 끊어 받으므로, 배지 숫자는 서버에서 따로 센다
+    upto = replay.current()
+    with db() as conn:
+        rows = conn.execute(
+            'SELECT x.domain, count(*) AS n FROM (' + ALARM_SQL + """
+                AND a.status = 'open' AND (%(domains)s::text[] IS NULL OR a.domain = ANY(%(domains)s::text[]))) x
+             GROUP BY x.domain""",
+            {'upto': upto, 'data_id': DATA_ID, 'domains': domain_filter(user)}).fetchall()
+    by_domain = {r['domain']: r['n'] for r in rows}
+    return {'open': sum(by_domain.values()), 'by_domain': by_domain, 'row_num': upto}
+
+
 def get_alarm(conn, alarm_id: int, upto: int, user: dict) -> dict:
     r = conn.execute(ALARM_SQL + ' AND a.alarm_id = %(alarm_id)s',
                      {'upto': upto, 'data_id': DATA_ID, 'alarm_id': alarm_id}).fetchone()
@@ -325,23 +480,33 @@ def actions_of(conn, alarm_id: int) -> list:
            WHERE a.alarm_id = %s ORDER BY a.action_id""", (alarm_id,)).fetchall()
 
 
+TREND_POINTS = 200   # 경보 상세 추이에 보여 줄 최근 판정 수
+
+
 @app.get('/api/alarms/{alarm_id}', tags=['경보'], summary='경보 상세: 묶음의 판정 추이와 조치 이력')
 def alarm_detail(alarm_id: int, user: dict = Depends(current_user)):
     upto = replay.current()
     with db() as conn:
         r = get_alarm(conn, alarm_id, upto, user)
+        # 조건을 '= 값' / 'IS NULL'로 나눠야 ix_judgment_group(run_id, stand, roll_id, row_num) 인덱스를 탄다.
+        # (IS NOT DISTINCT FROM 이나 'NULL이면 조건 없음' 형태는 인덱스를 못 써서 판정 표 전체를 읽었다)
+        # roll_id가 없는 경보는 작업롤이 아닌 분야라 그 판정의 roll_id도 항상 NULL이다 (judgment CHECK 제약)
+        stand_cond = 'j.stand = %(stand)s' if r['stand'] is not None else 'j.stand IS NULL'
+        roll_cond = 'j.roll_id = %(roll)s' if r['roll_id'] is not None else 'j.roll_id IS NULL'
         trend = conn.execute(
-            """SELECT j.judgment_id, j.row_num, j.stand, j.score, j.prob, j.decision
+            f"""SELECT j.judgment_id, j.row_num, j.stand, j.score, j.prob, j.decision
                FROM tcm.judgment j
                WHERE j.run_id = (SELECT run_id FROM tcm.alarm WHERE alarm_id = %(id)s)
-                 AND j.stand IS NOT DISTINCT FROM %(stand)s
-                 AND (%(roll)s::bigint IS NULL OR j.roll_id = %(roll)s::bigint)
+                 AND {stand_cond}
+                 AND {roll_cond}
                  AND j.row_num BETWEEN %(lo)s AND %(hi)s
-               ORDER BY j.row_num""",
-            {'id': alarm_id, 'stand': r['stand'], 'roll': r['roll_id'],
+               ORDER BY j.row_num DESC
+               LIMIT %(n)s""",
+            {'id': alarm_id, 'stand': r['stand'], 'roll': r['roll_id'], 'n': TREND_POINTS,
              'lo': max(r['first_row'] - 20, 0), 'hi': upto if r['domain'] != 'reduction' else r['first_row']}).fetchall()
         acts = actions_of(conn, alarm_id)
-    trend = trend[-200:]
+    # 최근 TREND_POINTS개만 DB에서 가져와(최신순) 시간순으로 되돌린다. 예전엔 구간 전체(최대 1.8만 행)를 읽고 잘랐다
+    trend.reverse()
     for t in trend:
         t['sim_time'] = sim_time(t['row_num'])
     return {'alarm': alarm_row(r), 'trend': trend, 'actions': acts}
@@ -407,6 +572,36 @@ def post_action(body: ActionIn, user: dict = Depends(current_user)):
     except psycopg.Error as e:
         raise db_error(e)
     return {'action_id': row['action_id'], 'alarm_id': body.alarm_id, 'alarm_status': status, 'created_at': row['created_at']}
+
+
+class AckAllIn(BaseModel):
+    domain: Optional[Literal['workroll', 'bearing', 'electrical', 'reduction']] = Field(None, description='비우면 내 담당 분야 전체')
+    alarm_ids: Optional[list[int]] = Field(None, max_length=500, description='비우면 조건에 맞는 미확인 경보 전부')
+
+
+@app.post('/api/actions/acknowledge-all', tags=['조치'], summary='미확인 경보 일괄 확인 (경보마다 확인 조치를 한 건씩 기록)')
+def acknowledge_all(body: AckAllIn, user: dict = Depends(current_user)):
+    if user['role'] not in ACT_ROLES:
+        raise ApiError(403, 'forbidden', '조치 권한이 없습니다')
+    upto = replay.current()
+    # 한 문장(한 트랜잭션)으로 넣는다: 경보마다 트리거가 상태를 '확인 완료'로 바꾸고,
+    # 그사이 다른 사람이 먼저 처리한 경보가 있으면 전부 취소되고 409 (화면에서 새로고침 후 다시)
+    try:
+        with db() as conn:
+            rows = conn.execute(
+                """INSERT INTO tcm.action (alarm_id, user_id, basis_judgment_id, action_type)
+                   SELECT x.alarm_id, %(user_id)s, x.latest_judgment_id, 'acknowledge' FROM (""" + ALARM_SQL + """
+                       AND a.status = 'open'
+                       AND (%(domains)s::text[] IS NULL OR a.domain = ANY(%(domains)s::text[]))
+                       AND (%(domain)s::text IS NULL OR a.domain = %(domain)s::text)
+                       AND (%(ids)s::bigint[] IS NULL OR a.alarm_id = ANY(%(ids)s::bigint[]))
+                       ORDER BY a.alarm_id LIMIT 500) x
+                   RETURNING alarm_id""",
+                {'upto': upto, 'data_id': DATA_ID, 'user_id': user['user_id'], 'domains': domain_filter(user),
+                 'domain': body.domain, 'ids': body.alarm_ids}).fetchall()
+    except psycopg.Error as e:
+        raise db_error(e)
+    return {'acknowledged': len(rows), 'alarm_ids': [r['alarm_id'] for r in rows]}
 
 
 # ---------- 승인 ----------
