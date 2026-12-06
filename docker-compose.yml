@@ -59,5 +59,77 @@ services:
     depends_on:
       - api
 
+  # ── MLOps (Airflow 3 + MLflow) ──
+  # 켜기: docker compose --profile airflow up -d --build
+  # 화면: Airflow http://localhost:8081 · MLflow http://localhost:5001  (둘 다 이 컴퓨터에서만. 서버는 SSH 터널)
+  airflow-db:
+    image: postgres:17
+    profiles: ["airflow"]
+    environment:
+      POSTGRES_DB: airflow
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD}
+      MLFLOW_DB_PASSWORD: ${MLFLOW_DB_PASSWORD}     # initdb/에서 mlflow 계정·DB를 만든다
+    volumes:
+      - airflow_pgdata:/var/lib/postgresql/data
+      - ./airflow/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  mlflow:
+    build: ./mlflow
+    profiles: ["airflow"]
+    command: >
+      mlflow server
+      --backend-store-uri postgresql+psycopg2://mlflow:${MLFLOW_DB_PASSWORD}@airflow-db:5432/mlflow
+      --artifacts-destination /mlartifacts
+      --serve-artifacts
+      --host 0.0.0.0 --port 5000
+      --allowed-hosts "mlflow:5000,localhost:*,127.0.0.1:*"
+    volumes:
+      - mlflow_artifacts:/mlartifacts
+    ports:
+      - "127.0.0.1:5001:5000"   # 맥은 5000번을 AirPlay가 쓰므로 5001
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+
+  airflow:
+    build: ./airflow
+    profiles: ["airflow"]
+    command: standalone
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PASSWORD}@airflow-db:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__DEFAULT_TIMEZONE: Asia/Seoul
+      # 판정 적재 DAG: 기존 load_judgment.sh가 stg 표를 만들어서 소유자 계정이 필요하다 (알려진 예외)
+      AIRFLOW_CONN_COLDGUARD_DB: '{"conn_type": "postgres", "host": "db", "port": 5432, "schema": "coldguard", "login": "${POSTGRES_USER}", "password": "${POSTGRES_PASSWORD}"}'
+      COLDGUARD_DB_USER: ${POSTGRES_USER}
+      COLDGUARD_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      # 재학습·드리프트 DAG: 후보 등록·기록만 가능한 ML 계정 (승격 불가)
+      AIRFLOW_CONN_COLDGUARD_ML: '{"conn_type": "postgres", "host": "db", "port": 5432, "schema": "coldguard", "login": "coldguard_ml", "password": "${ML_DB_PASSWORD}"}'
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MODEL_STORE: /srv/coldguard/models
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags:ro
+      - ./demo:/demo:ro
+      - ./scripts:/scripts:ro
+      - ./models:/srv/coldguard/models          # 모델 저장소 (git 밖)
+    ports:
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      airflow-db:
+        condition: service_healthy
+      mlflow:
+        condition: service_started
+
 volumes:
   pgdata:
+  airflow_pgdata:
+  mlflow_artifacts:

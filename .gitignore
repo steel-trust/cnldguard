@@ -19,6 +19,7 @@ models/
 *.joblib
 *.mp4
 mlruns/
+mlartifacts/
 
 # 파이썬
 .venv/
