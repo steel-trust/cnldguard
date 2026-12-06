@@ -8,6 +8,7 @@ services:
       API_DB_PASSWORD: ${API_DB_PASSWORD}        
       CAM_DB_PASSWORD: ${CAM_DB_PASSWORD}        
       SEED_USER_PASSWORD: ${SEED_USER_PASSWORD} 
+      ML_DB_PASSWORD: ${ML_DB_PASSWORD:-}          # MLOps 학습·평가 계정 (10_mlops_roles.sh)
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
