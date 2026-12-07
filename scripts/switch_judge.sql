@@ -6,6 +6,15 @@ SELECT :'mode' = 'worker' AS to_worker \gset
 
 BEGIN;
 \if :to_worker
+  -- 0. 모델 4개는 한 파일이라 함께만 올린다: 태그의 4개 분야가 모두 게이트 통과(candidate/retired)여야 함
+  SELECT count(*) = 4 AS all_ok FROM tcm.model_version v JOIN tcm.rule r USING (rule_version)
+   WHERE v.rule_version LIKE '%-' || :'tag' AND r.params->>'engine' = 'worker' AND v.status IN ('candidate', 'retired') \gset
+  \if :all_ok
+  \else
+    \echo '태그의 4개 분야가 모두 게이트를 통과하지 않았습니다 (rejected 포함). 전환하지 않습니다'
+    ROLLBACK;
+    \quit
+  \endif
   -- 1. 승인: 태그 후보를 운영으로 (기존 운영 모델은 retired, 승인 기록이 남는다)
   SELECT v.domain, p.status
     FROM tcm.model_version v

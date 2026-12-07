@@ -143,6 +143,9 @@ services:
       - ./demo:/demo:ro
       - ./scripts:/scripts:ro
       - ./models:/srv/coldguard/models          # 모델 저장소 (git 밖)
+      - ./ml:/opt/coldguard/ml:ro                # 피처·학습 코드 (ml/train.py)
+      # 라벨 있는 학습 CSV(tcm5_dataset_3·4·5.csv) 폴더. 맥 로컬에서만 지정한다 (서버·저장소에 두지 않음)
+      - ${TRAIN_DATA_DIR:-./data/train}:/srv/coldguard/train:ro
     ports:
       - "127.0.0.1:8081:8080"
     depends_on:
