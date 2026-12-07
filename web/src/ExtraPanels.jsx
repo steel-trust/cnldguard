@@ -6,6 +6,9 @@
 //  - HandoverPanel      : 근무 교대 인수인계 요약 (새 탭)
 //  - SettingsPanel      : 경보음 · 모바일 푸시 설정 (새 탭)
 //  - AccountsPanel      : 계정 관리 (시스템 관리자, 새 탭, 백엔드 API 필요)
+//
+// 모든 패널은 api 함수를 props로 받는다 (MvpDashboard의 api: 세션 쿠키·오류 처리 공통).
+// 백엔드에 아직 없는 API(404·405·501)는 오류 대신 'API 추가 후 표시됩니다' 안내(ApiNotice)를 보여 준다.
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Bookmark, FileSpreadsheet, Play, Plus, Printer, RefreshCw, Trash2, UserPlus, Volume2} from 'lucide-react';
 import PushSettings from './PushSettings.jsx';
@@ -16,16 +19,23 @@ const ROLE_OPTIONS = ['operator', 'engineer', 'lead', 'manager', 'admin', 'viewe
 const MISSING_API = new Set([404, 405, 501]);
 const isMissingApi = e => MISSING_API.has(e?.status);
 
+// 포맷터는 한 번만 만들어 재사용 (표를 그릴 때 수백 번 불림)
+const TIME_FMT = new Intl.DateTimeFormat('ko-KR', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+const NUM3_FMT = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 3});
+// '12. 7. 오전 09:43' 형식. 날짜로 못 읽으면 받은 값을 그대로 보여 준다
 const fmtTime = v => {
   if (!v) return '—';
   const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString('ko-KR', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+  return Number.isNaN(d.getTime()) ? String(v) : TIME_FMT.format(d);
 };
-const fmtNum = (v, d = 3) => (v == null || !Number.isFinite(Number(v)) ? '—' : Number(v).toLocaleString('ko-KR', {maximumFractionDigits: d}));
+const fmtNum = v => (v == null || !Number.isFinite(Number(v)) ? '—' : NUM3_FMT.format(Number(v)));
+// HTML 특수문자 이스케이프 (인쇄용 HTML에 사용자 입력을 넣을 때 태그로 해석되지 않게)
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+// localStorage 읽기·쓰기 (사생활 보호 모드 등에서 실패해도 화면이 죽지 않게 try로 감쌈)
 const readLocal = (key, fallback) => { try { const v = JSON.parse(localStorage.getItem(key)); return v ?? fallback; } catch { return fallback; } };
 const writeLocal = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* 저장 공간 없음 */ } };
 
+// 인쇄용 HTML(A4 서식)을 보이지 않는 iframe에 넣고 브라우저 인쇄 창을 연다. 1분 뒤 iframe 제거
 function printHtml(title, body) {
   const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>${esc(title)}</title><style>
     @page{size:A4;margin:14mm} body{font-family:Pretendard,"Malgun Gothic","Apple SD Gothic Neo",sans-serif;color:#1b2530;font-size:10.5pt;line-height:1.5}
@@ -44,6 +54,7 @@ function printHtml(title, body) {
     setTimeout(() => frame.remove(), 60000);
   };
 }
+// 인쇄용 표 HTML. cols 형식은 CSV와 같다 ({label, key} 또는 {label, value: fn})
 const htmlTable = (cols, rows) => `<table><thead><tr>${cols.map(c => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.map(r => `<tr>${cols.map(c => `<td>${esc(typeof c.value === 'function' ? c.value(r) : r[c.key])}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${cols.length}">해당 없음</td></tr>`}</tbody></table>`;
 
 function ApiNotice({path, children}) {
@@ -53,6 +64,7 @@ function ApiNotice({path, children}) {
 /* ======================================================================
    1. 시연 구간 바로가기
    ====================================================================== */
+// 발표 때 자주 가는 재생 위치를 이 기기(localStorage)에 저장해 두고 버튼 하나로 이동
 const DEMO_KEY = 'cg-demo-scenarios';
 export function DemoScenarios({replay, canControl, busy, onSeek}) {
   const [items, setItems] = useState(() => readLocal(DEMO_KEY, []));
@@ -91,6 +103,7 @@ export function DemoScenarios({replay, canControl, busy, onSeek}) {
 /* ======================================================================
    2. 롤·경보 생애 타임라인
    ====================================================================== */
+// 롤 장착 → 첫 이상 판정 → 경보 발생 → 조치들(경보 후 경과 시간) → 현재 상태를 세로 타임라인으로
 export function LifecycleTimeline({alarm, actions, trend, labels}) {
   const events = useMemo(() => {
     const out = [];
@@ -124,6 +137,7 @@ export function LifecycleTimeline({alarm, actions, trend, labels}) {
    3. 판정 방법 비교 (고정 상한값 · CUSUM · 제안 모델)
    ====================================================================== */
 const METHOD_LABEL = {fixed: '고정 상한값 (현행)', cusum: 'CUSUM 관리도 (통계 기준선)', ewma: 'EWMA 관리도', model: 'Ridge + 로지스틱 (제안 모델)'};
+// 같은 코일·스탠드를 여러 판정 방법으로 본 결과 카드 (경보가 나는 방법은 강조). 판정이 바뀌면 이전 요청 취소
 export function MethodCompare({api, judgmentId, labels}) {
   const [state, setState] = useState({loading: true});
   useEffect(() => {
@@ -152,6 +166,7 @@ export function MethodCompare({api, judgmentId, labels}) {
 /* ======================================================================
    4. 교체 승인·반려 이력
    ====================================================================== */
+// 승인·반려 이력 표 + CSV 내려받기
 export function ApprovalHistory({api, labels}) {
   const [state, setState] = useState({loading: true});
   const load = useCallback(signal => {
@@ -182,6 +197,12 @@ export function ApprovalHistory({api, labels}) {
 /* ======================================================================
    5. 근무 교대 인수인계
    ====================================================================== */
+/**
+ * 근무 교대 인수인계: 최근 N시간 기준으로
+ *  - 미결 경보(다음 근무자가 이어서 처리), 근무 중 새 경보, 근무 중 조치를 모아
+ *  - 인계 메모(계정별로 이 기기에 자동 저장)와 함께 CSV·인쇄로 넘긴다
+ * 경보 목록은 최대 3페이지(300건)까지 보고, 조치 이력은 최대 200건의 경보 상세에서 모은다.
+ */
 const SHIFT_OPTIONS = [8, 12, 24];
 export function HandoverPanel({api, user, labels, onOpenAlarm}) {
   const [hours, setHours] = useState(8);
@@ -297,6 +318,7 @@ export function HandoverPanel({api, user, labels, onOpenAlarm}) {
 /* ======================================================================
    6. 알림 설정 (경보음 · 모바일 푸시)
    ====================================================================== */
+// 알림 설정: 경보음 켜기·음량·미리 듣기(useAlarmSound) + 모바일 푸시 등록(PushSettings)
 export function SettingsPanel({sound, user}) {
   return <div className="mvp-settings">
     <section className="mvp-panel">
@@ -315,11 +337,17 @@ export function SettingsPanel({sound, user}) {
 /* ======================================================================
    7. 계정 관리 (시스템 관리자)
    ====================================================================== */
+/**
+ * 계정 관리 (시스템 관리자)
+ * - 표에서 역할·담당 분야·사용 여부를 고치면 그 줄만 '저장' 버튼이 켜진다 (edits에 바뀐 값만 보관)
+ * - 비밀번호 초기화 시 임시 비밀번호를 한 번만 보여 준다
+ */
+const EMPTY_FORM = {username: '', role: 'operator', domains: [], password: ''};
 export function AccountsPanel({api, labels, roleLabels}) {
   const [state, setState] = useState({loading: true});
   const [edits, setEdits] = useState({});
   const [message, setMessage] = useState('');
-  const [form, setForm] = useState({username: '', role: 'operator', domains: [], password: ''});
+  const [form, setForm] = useState(EMPTY_FORM);
   const load = useCallback(signal => {
     setState(s => ({...s, loading: true}));
     api('/users', {signal})
@@ -330,10 +358,20 @@ export function AccountsPanel({api, labels, roleLabels}) {
   const edit = (u, patch) => setEdits(old => ({...old, [u.user_id]: {...(old[u.user_id] || {}), ...patch}}));
   const cur = u => ({...u, ...(edits[u.user_id] || {})});
   const toggleDomain = (list, d) => (list.includes(d) ? list.filter(x => x !== d) : [...list, d]);
-  const run = async (fn, ok) => { setMessage(''); try { const r = await fn(); setMessage(typeof ok === 'function' ? ok(r) : ok); load(); } catch (e) { setMessage(e.message); } };
+  // 서버 요청 → 성공 메시지 + 목록 다시 읽기 / 실패 메시지. 성공 여부(true/false)를 돌려준다
+  const run = async (fn, ok) => {
+    setMessage('');
+    try { const r = await fn(); setMessage(typeof ok === 'function' ? ok(r) : ok); load(); return true; }
+    catch (e) { setMessage(e.message); return false; }
+  };
   const saveUser = u => { const c = cur(u); return run(() => api(`/users/${u.user_id}`, {method: 'PATCH', body: JSON.stringify({role: c.role, domains: c.domains || [], active: c.active !== false})}), `${u.username} 계정을 저장했습니다.`); };
   const resetPw = u => run(() => api(`/users/${u.user_id}/reset-password`, {method: 'POST'}), r => (r?.temp_password ? `${u.username} 임시 비밀번호: ${r.temp_password} (한 번만 표시됩니다)` : `${u.username} 비밀번호를 초기화했습니다.`));
-  const create = e => { e.preventDefault(); run(() => api('/users', {method: 'POST', body: JSON.stringify(form)}), `${form.username} 계정을 만들었습니다.`).then(() => setForm({username: '', role: 'operator', domains: [], password: ''})); };
+  // 새 계정 만들기. (수정) 예전에는 실패해도 입력 칸이 비워져 다시 입력해야 했음 → 성공했을 때만 비운다
+  const create = async e => {
+    e.preventDefault();
+    const ok = await run(() => api('/users', {method: 'POST', body: JSON.stringify(form)}), `${form.username} 계정을 만들었습니다.`);
+    if (ok) setForm(EMPTY_FORM);
+  };
   return <section className="mvp-panel mvp-accounts">
     <div className="mvp-panel-head"><div><span className="mvp-eyebrow">ACCOUNT MANAGEMENT</span><h2>계정 관리</h2></div>{state.items && <span className="mvp-muted">{state.items.length}개 계정</span>}</div>
     {message && <div className="mvp-toast" role="status"><span>{message}</span></div>}

@@ -4,6 +4,15 @@
 - 인증: POST /api/auth/login → HttpOnly 세션 쿠키
 - 미래 차단: 모든 조회는 재생 위치(row_num) 이하만 돌려준다
 - 정답 라벨은 DB에 없고, 이 API도 다루지 않는다
+
+[파일 구성]
+  공통        : 오류 응답 형식, DB 연결, 가상 시각 계산
+  재생기      : 서버 메모리에서 '지금 몇 번째 코일까지 보여 줄지'를 관리
+  인증        : 로그인·로그아웃·내 정보 (세션 쿠키)
+  상태        : 서버·DB 상태 확인
+  경보·판정   : 재생 위치까지의 경보 목록·상세, 판정 근거
+  조치·승인   : 확인/점검/교체 요청/완료/오판 기록, 반장 승인·반려
+  판정 방법 비교, 승인 이력, 계정 관리
 """
 import os
 import re
@@ -23,18 +32,21 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
+# ---------- 설정값 (환경 변수 → 기본값) ----------
 DB_DSN = (
     f"host={os.getenv('DB_HOST', 'db')} port={os.getenv('DB_PORT', '5432')} "
     f"dbname={os.getenv('DB_NAME', 'coldguard')} user={os.getenv('DB_USER', 'coldguard_api')} "
     f"password={os.getenv('DB_PASSWORD', '')}"
 )
-DATA_ID = int(os.getenv('REPLAY_DATA_ID', '5'))
-REPLAY_START = int(os.getenv('REPLAY_START', '2000'))   # 앞 2,000행은 모델 학습 구간
-LAST_ROW = 20004
+DATA_ID = int(os.getenv('REPLAY_DATA_ID', '5'))          # 재생할 데이터 파일 번호 (파일 5)
+REPLAY_START = int(os.getenv('REPLAY_START', '2000'))   # 앞 2,000행은 모델 학습 구간이라 재생은 그 뒤부터
+LAST_ROW = 20004                                         # 파일 5의 마지막 행 번호
 SIM_BASE = datetime(2026, 12, 1, 6, 0, tzinfo=timezone(timedelta(hours=9)))
 SIM_STEP = timedelta(minutes=2)                          # 가상 시각: 코일 1개 = 2분 (원본에 시각이 없음)
 ACT_ROLES = {'operator', 'engineer', 'lead', 'manager', 'admin'}   # viewer는 조회만
+REPLAY_ROLES = {'operator', 'manager', 'admin'}          # 공통 재생(재생·정지·이동)을 조작할 수 있는 역할
 MILEAGE_LIMIT = 120.0                                    # 작업롤 마일리지 한계(km). DB 함수 roll_status_asof와 같은 기준
+TREND_LIMIT = 200                                        # 경보 상세에 보내는 판정 추이 최대 개수 (최근 것부터)
 
 app = FastAPI(
     title='ColdGuard AI API',
@@ -44,6 +56,7 @@ app = FastAPI(
     redoc_url=None,
     openapi_url='/api/openapi.json',
 )
+# 로그인 정보는 서명된 쿠키(cg_session)에 담는다. 12시간 뒤 만료.
 app.add_middleware(
     SessionMiddleware,
     secret_key=os.getenv('SESSION_SECRET', 'dev-only-change-me'),
@@ -56,10 +69,13 @@ app.add_middleware(
 
 # ---------- 공통 ----------
 class ApiError(Exception):
+    """화면에 그대로 보여 줄 오류. 응답 형식: {"error": {"code": ..., "message": ...}}"""
+
     def __init__(self, status: int, code: str, message: str):
         self.status, self.code, self.message = status, code, message
 
 
+# 아래 세 처리기는 모든 오류를 같은 JSON 형식으로 맞춘다 (화면은 error.message만 읽으면 됨)
 @app.exception_handler(ApiError)
 def _api_error(_: Request, e: ApiError):
     return JSONResponse(status_code=e.status, content={'error': {'code': e.code, 'message': e.message}})
@@ -77,60 +93,85 @@ def _validation_error(_: Request, e: RequestValidationError):
 
 @contextmanager
 def db():
+    """DB 연결 하나를 열고, 블록이 끝나면 커밋(오류면 롤백) 후 닫는다. 행은 dict로 받는다."""
     with psycopg.connect(DB_DSN, row_factory=dict_row, connect_timeout=3) as conn:
         yield conn
 
 
 def sim_time(row_num: Optional[int]) -> Optional[str]:
+    """행 번호 → 가상 시각(ISO 문자열). 원본 데이터에 시각이 없어 '코일 1개 = 2분'으로 만든다."""
     return None if row_num is None else (SIM_BASE + SIM_STEP * row_num).isoformat()
 
 
 def db_error(e: psycopg.Error) -> ApiError:
-    """DB 규칙 위반을 화면에 그대로 보여 줄 수 있는 메시지로 바꾼다"""
+    """DB 규칙 위반(SQLSTATE)을 화면에 그대로 보여 줄 수 있는 메시지로 바꾼다"""
     msg = (e.diag.message_primary if e.diag else None) or str(e)
     state = e.sqlstate or ''
-    if state == '23505':
+    if state == '23505':                 # unique 위반: 같은 조치를 두 번 기록
         return ApiError(409, 'duplicate', '이미 기록된 조치입니다')
-    if state in ('23514', '23502'):
+    if state in ('23514', '23502'):      # check / not null 위반: DB 트리거가 막은 업무 규칙
         return ApiError(409, 'rule_violation', msg)
-    if state == '23503':
+    if state == '23503':                 # foreign key 위반: 없는 경보·판정을 가리킴
         return ApiError(400, 'not_found', msg)
     return ApiError(500, 'db_error', msg)
 
 
+def domain_filter(user: dict) -> Optional[list]:
+    """담당 분야 제한. 'all' 권한이면 None(제한 없음), 아니면 분야 목록"""
+    return None if 'all' in user['domains'] else user['domains']
+
+
+def check_domain(user: dict, domain: str, what: str) -> None:
+    """내 담당 분야가 아닌 경보·판정이면 403"""
+    allowed = domain_filter(user)
+    if allowed is not None and domain not in allowed:
+        raise ApiError(403, 'forbidden', f'담당 분야가 아닌 {what}입니다')
+
+
 # ---------- 재생기 (메모리 상태, 서버 1개 기준) ----------
 class Replay:
+    """'지금 몇 번째 코일까지 화면에 보일지'를 정하는 공통 재생기.
+
+    - 타이머 스레드 없이, 누군가 조회할 때마다 흐른 시간만큼 위치를 앞으로 당긴다(_advance).
+    - 위치가 앞으로 가면 그 구간의 판정으로 경보를 만든다(_feed → DB 함수 tcm.feed_alarms).
+    - 모든 사용자가 같은 재생 위치를 본다. 서버를 여러 개 띄우면 위치가 따로 놀므로 1개만 띄운다.
+    """
+
     def __init__(self):
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()     # 여러 요청이 동시에 위치를 바꾸지 않게
         self.row = REPLAY_START          # 현재 재생 위치 (이 행까지 보임)
-        self.fed = REPLAY_START          # 경보를 만든 위치
+        self.fed = REPLAY_START          # 경보를 만든 위치 (fed < row 이면 그 사이 경보를 아직 안 만든 것)
         self.playing = False
         self.speed = 1.0                 # 초당 코일 수
-        self.t0 = time.monotonic()
+        self.t0 = time.monotonic()       # 마지막으로 위치를 계산한 시각
 
     def _advance(self):
+        """재생 중이면 (지금 - t0) × 속도 만큼 위치를 앞으로. 소수점 이하는 다음 계산으로 넘긴다."""
         if self.playing:
             now = time.monotonic()
             step = int((now - self.t0) * self.speed)
             if step > 0:
                 self.row = min(self.row + step, LAST_ROW)
-                self.t0 += step / self.speed
+                self.t0 += step / self.speed     # 쓴 만큼만 t0를 옮겨 남은 시간을 버리지 않음
             if self.row >= LAST_ROW:
                 self.playing = False
 
     def _feed(self):
+        """아직 경보를 만들지 않은 구간(fed, row]이 있으면 DB에서 경보를 만든다"""
         if self.row > self.fed:
             with db() as conn:
                 conn.execute('SELECT * FROM tcm.feed_alarms(%s::smallint, %s, %s)', (DATA_ID, self.fed, self.row))
             self.fed = self.row
 
     def current(self) -> int:
+        """현재 재생 위치. 조회할 때마다 위치를 갱신하고 그 구간 경보를 만든다."""
         with self.lock:
             self._advance()
             self._feed()
             return self.row
 
     def command(self, cmd: str, value: Optional[float], row_num: Optional[int]):
+        """재생 조작: play / pause / speed(배속) / step(N코일 앞으로) / seek(행 이동)"""
         with self.lock:
             self._advance()
             if cmd == 'play':
@@ -156,6 +197,7 @@ class Replay:
             return self.state()
 
     def state(self):
+        """화면에 보내는 재생 상태 (위치·가상 시각·속도·재생 구간)"""
         return {'state': 'playing' if self.playing else 'paused', 'data_id': DATA_ID, 'row_num': self.row,
                 'sim_time': sim_time(self.row), 'speed': self.speed,
                 'start_row': REPLAY_START, 'last_row': LAST_ROW}
@@ -166,14 +208,11 @@ replay = Replay()
 
 # ---------- 인증 ----------
 def current_user(request: Request) -> dict:
+    """로그인한 사용자(세션에 저장된 dict). 로그인 안 했으면 401. 모든 보호 API의 Depends로 쓴다."""
     u = request.session.get('user')
     if not u:
         raise ApiError(401, 'unauthorized', '로그인이 필요합니다')
     return u
-
-
-def domain_filter(user: dict) -> Optional[list]:
-    return None if 'all' in user['domains'] else user['domains']
 
 
 class LoginIn(BaseModel):
@@ -183,6 +222,8 @@ class LoginIn(BaseModel):
 
 @app.post('/api/auth/login', tags=['인증'], summary='API-17 로그인 (세션 쿠키 발급)')
 def login(body: LoginIn, request: Request):
+    """아이디·비밀번호 확인 후 세션에 사용자 정보(역할·담당 분야)를 담는다.
+    비밀번호는 DB의 pgcrypto crypt()로 비교한다 (해시를 API로 가져오지 않음)."""
     with db() as conn:
         u = conn.execute(
             """SELECT u.user_id, u.username, u.role, u.must_change_password,
@@ -199,6 +240,7 @@ def login(body: LoginIn, request: Request):
 
 @app.get('/api/auth/me', tags=['인증'], summary='API-17 내 정보')
 def me(user: dict = Depends(current_user)):
+    """화면을 새로 열었을 때 로그인이 살아 있는지 확인하는 용도"""
     return user
 
 
@@ -211,6 +253,7 @@ def logout(request: Request):
 # ---------- 상태 ----------
 @app.get('/api/health', tags=['상태'], summary='API-10 서버·DB 상태')
 def health():
+    """로그인 없이 볼 수 있는 상태 확인. DB가 죽어 있으면 503."""
     try:
         with db() as conn:
             n = conn.execute('SELECT count(*) AS n FROM tcm.judgment j JOIN tcm.model_run m USING (run_id) '
@@ -235,7 +278,7 @@ def replay_get(user: dict = Depends(current_user)):
 
 @app.post('/api/replay', tags=['재생'], summary='API-11 재생 조작 play / pause / speed / step / seek')
 def replay_post(body: ReplayIn, user: dict = Depends(current_user)):
-    if user['role'] not in ('admin', 'manager', 'operator'):
+    if user['role'] not in REPLAY_ROLES:
         raise ApiError(403, 'forbidden', '재생 조작 권한이 없습니다')
     try:
         return replay.command(body.command, body.value, body.row_num)
@@ -244,8 +287,12 @@ def replay_post(body: ReplayIn, user: dict = Depends(current_user)):
 
 
 # ---------- 경보 ----------
+# 경보 + 최초 판정(f) + '재생 위치까지의' 최신 판정(l) + 롤 정보(cs)를 한 번에 읽는 공통 SQL.
+# - 최신 판정은 아직 재생 위치에 도달하지 않았으면 최초 판정으로 대신한다 (미래 차단, LATERAL 부분)
+# - 활성 모델 실행(is_active)의 경보만, 테스트·삭제된 경보는 제외
+# 뒤에 AND 조건·ORDER BY를 이어 붙여 목록/단건 조회에 함께 쓴다.
 ALARM_SQL = """
-SELECT a.alarm_id, a.domain, a.group_key, a.stand, a.occurrence, a.status, a.created_at, a.updated_at,
+SELECT a.alarm_id, a.run_id, a.domain, a.group_key, a.stand, a.occurrence, a.status, a.created_at, a.updated_at,
        f.judgment_id AS first_judgment_id, f.row_num AS first_row,
        l.judgment_id AS latest_judgment_id, l.row_num AS latest_row,
        l.score, l.prob, l.decision, l.roll_id, r.rule_version, r.model_name,
@@ -271,6 +318,7 @@ def rul_coils(coils: Optional[int], mileage: Optional[float]) -> Optional[int]:
 
 
 def alarm_row(r: dict) -> dict:
+    """ALARM_SQL 한 행 → 화면용 경보 JSON (first/latest/summary/roll로 묶음)"""
     return {
         'alarm_id': r['alarm_id'], 'domain': r['domain'], 'group_key': r['group_key'], 'stand': r['stand'],
         'occurrence': r['occurrence'], 'status': r['status'],
@@ -290,9 +338,11 @@ def alarms(status: Optional[Literal['all', 'open', 'acknowledged', 'in_progress'
            domain: Optional[Literal['all', 'workroll', 'bearing', 'electrical', 'reduction']] = Query(None, description='all 또는 비우면 내 담당 분야 전체'),
            limit: int = Query(50, ge=1, le=500), before: Optional[int] = Query(None, description='다음 페이지: 직전 응답의 next_before'),
            user: dict = Depends(current_user)):
+    """경보 목록. 페이지 넘김은 alarm_id 기준 커서(before) 방식 — OFFSET보다 빠르고 새 경보가 끼어도 중복이 없다."""
     status = None if status == 'all' else status
     domain = None if domain == 'all' else domain
     upto = replay.current()
+    # 조건 값이 NULL이면 그 조건은 건너뛴다 (SQL 하나로 모든 필터 조합 처리)
     sql = ALARM_SQL + """ AND (%(domains)s::text[] IS NULL OR a.domain = ANY(%(domains)s::text[]))
         AND (%(status)s::text IS NULL OR a.status = %(status)s::text)
         AND (%(domain)s::text IS NULL OR a.domain = %(domain)s::text)
@@ -302,21 +352,22 @@ def alarms(status: Optional[Literal['all', 'open', 'acknowledged', 'in_progress'
         rows = conn.execute(sql, {'upto': upto, 'data_id': DATA_ID, 'domains': domain_filter(user), 'status': status,
                                   'domain': domain, 'before': before, 'limit': limit}).fetchall()
     items = [alarm_row(r) for r in rows]
+    # 꽉 찬 페이지면 다음 페이지가 있을 수 있으므로 마지막 id를 커서로 돌려준다
     return {'items': items, 'next_before': items[-1]['alarm_id'] if len(items) == limit else None, 'row_num': upto}
 
 
 def get_alarm(conn, alarm_id: int, upto: int, user: dict) -> dict:
+    """경보 한 건 (재생 위치까지 + 담당 분야 확인). 없거나 아직 미래면 404."""
     r = conn.execute(ALARM_SQL + ' AND a.alarm_id = %(alarm_id)s',
                      {'upto': upto, 'data_id': DATA_ID, 'alarm_id': alarm_id}).fetchone()
     if not r:
         raise ApiError(404, 'not_found', '경보가 없거나 아직 재생 위치에 도달하지 않았습니다')
-    allowed = domain_filter(user)
-    if allowed is not None and r['domain'] not in allowed:
-        raise ApiError(403, 'forbidden', '담당 분야가 아닌 경보입니다')
+    check_domain(user, r['domain'], '경보')
     return r
 
 
 def actions_of(conn, alarm_id: int) -> list:
+    """경보의 조치 이력 (조치자 이름, 교체 요청이면 승인 결과·승인자까지)"""
     return conn.execute(
         """SELECT a.action_id, a.action_type, u.username, a.basis_judgment_id, a.reason, a.memo, a.created_at,
                   p.result AS approval_result, pu.username AS approver, p.reason AS approval_reason, p.decided_at
@@ -327,21 +378,26 @@ def actions_of(conn, alarm_id: int) -> list:
 
 @app.get('/api/alarms/{alarm_id}', tags=['경보'], summary='경보 상세: 묶음의 판정 추이와 조치 이력')
 def alarm_detail(alarm_id: int, user: dict = Depends(current_user)):
+    """경보 상세 = 경보 + 판정 점수 추이(최근 TREND_LIMIT개) + 조치 이력.
+    추이 범위: 최초 판정 20행 전부터 재생 위치까지 (압하 경보는 최초 판정까지만)."""
     upto = replay.current()
     with db() as conn:
         r = get_alarm(conn, alarm_id, upto, user)
+        # 최근 N개만 DB에서 잘라 온 뒤(DESC LIMIT) 다시 시간순으로 정렬한다.
+        # 예전처럼 전부 읽고 파이썬에서 자르면, 재생이 길어질수록 전송량이 계속 늘어난다.
         trend = conn.execute(
-            """SELECT j.judgment_id, j.row_num, j.stand, j.score, j.prob, j.decision
-               FROM tcm.judgment j
-               WHERE j.run_id = (SELECT run_id FROM tcm.alarm WHERE alarm_id = %(id)s)
-                 AND j.stand IS NOT DISTINCT FROM %(stand)s
-                 AND (%(roll)s::bigint IS NULL OR j.roll_id = %(roll)s::bigint)
-                 AND j.row_num BETWEEN %(lo)s AND %(hi)s
-               ORDER BY j.row_num""",
-            {'id': alarm_id, 'stand': r['stand'], 'roll': r['roll_id'],
+            """SELECT * FROM (
+                   SELECT j.judgment_id, j.row_num, j.stand, j.score, j.prob, j.decision
+                   FROM tcm.judgment j
+                   WHERE j.run_id = %(run)s
+                     AND j.stand IS NOT DISTINCT FROM %(stand)s
+                     AND (%(roll)s::bigint IS NULL OR j.roll_id = %(roll)s::bigint)
+                     AND j.row_num BETWEEN %(lo)s AND %(hi)s
+                   ORDER BY j.row_num DESC LIMIT %(n)s) t
+               ORDER BY row_num""",
+            {'run': r['run_id'], 'stand': r['stand'], 'roll': r['roll_id'], 'n': TREND_LIMIT,
              'lo': max(r['first_row'] - 20, 0), 'hi': upto if r['domain'] != 'reduction' else r['first_row']}).fetchall()
         acts = actions_of(conn, alarm_id)
-    trend = trend[-200:]
     for t in trend:
         t['sim_time'] = sim_time(t['row_num'])
     return {'alarm': alarm_row(r), 'trend': trend, 'actions': acts}
@@ -350,6 +406,7 @@ def alarm_detail(alarm_id: int, user: dict = Depends(current_user)):
 # ---------- 판정 ----------
 @app.get('/api/judgments/{judgment_id}', tags=['판정'], summary='API-03 판정 상세 (근거 점수·모델·같은 코일의 다른 스탠드·원본 측정값)')
 def judgment_detail(judgment_id: int, user: dict = Depends(current_user)):
+    """판정 한 건의 근거: 모델·기준값·입력 특성, 같은 코일의 다른 스탠드 판정, 스탠드별 원본 측정값"""
     upto = replay.current()
     with db() as conn:
         j = conn.execute(
@@ -362,9 +419,8 @@ def judgment_detail(judgment_id: int, user: dict = Depends(current_user)):
                WHERE j.judgment_id = %s AND j.row_num <= %s""", (judgment_id, upto)).fetchone()
         if not j:
             raise ApiError(404, 'not_found', '판정이 없거나 아직 재생 위치에 도달하지 않았습니다')
-        allowed = domain_filter(user)
-        if allowed is not None and j['domain'] not in allowed:
-            raise ApiError(403, 'forbidden', '담당 분야가 아닌 판정입니다')
+        check_domain(user, j['domain'], '판정')
+        # 같은 모델 실행·같은 코일의 다른 스탠드 판정 (어느 스탠드만 튀는지 비교용)
         others = conn.execute(
             """SELECT judgment_id, stand, score, prob, decision FROM tcm.judgment
                WHERE run_id = %s AND coil_id = %s ORDER BY stand NULLS FIRST""", (j['run_id'], j['coil_id'])).fetchall()
@@ -372,7 +428,9 @@ def judgment_detail(judgment_id: int, user: dict = Depends(current_user)):
             """SELECT stand, roll_id, roll_campaign, coils_since_install, work_roll_diam, work_roll_mileage,
                       reduction, tension_exit, roll_speed, force, torque, gap, motor_power
                FROM tcm.coil_stand WHERE coil_id = %s ORDER BY stand""", (j['coil_id'],)).fetchall()
-    run_id, coil_id = j.pop('run_id'), j.pop('coil_id')
+    # 내부 키(run_id·coil_id)는 응답에서 뺀다
+    j.pop('run_id')
+    j.pop('coil_id')
     j['sim_time'] = sim_time(j['row_num'])
     return {'judgment': j, 'other_stands': others, 'raw': raw}
 
@@ -388,6 +446,8 @@ class ActionIn(BaseModel):
 
 @app.post('/api/actions', status_code=201, tags=['조치'], summary='API-05 조치 기록 (확인·점검 시작·교체 요청·조치 완료·오판)')
 def post_action(body: ActionIn, user: dict = Depends(current_user)):
+    """조치 기록. 경보 상태 전이(미확인 → 확인 → 조치 중 → 완료)는 DB 트리거가 정하고,
+    규칙에 어긋나면 DB가 거부한다 → db_error()가 409로 바꿔 화면에 보여 준다."""
     if user['role'] not in ACT_ROLES:
         raise ApiError(403, 'forbidden', '조치 권한이 없습니다')
     if body.action_type == 'false_alarm' and not (body.reason or '').strip():
@@ -403,6 +463,7 @@ def post_action(body: ActionIn, user: dict = Depends(current_user)):
                 """INSERT INTO tcm.action (alarm_id, user_id, basis_judgment_id, action_type, reason, memo)
                    VALUES (%s, %s, %s, %s, %s, %s) RETURNING action_id, created_at""",
                 (body.alarm_id, user['user_id'], basis, body.action_type, body.reason, body.memo)).fetchone()
+            # 트리거가 바꾼 경보 상태를 다시 읽어 화면에 돌려준다
             status = conn.execute('SELECT status FROM tcm.alarm WHERE alarm_id = %s', (body.alarm_id,)).fetchone()['status']
     except psycopg.Error as e:
         raise db_error(e)
@@ -412,6 +473,7 @@ def post_action(body: ActionIn, user: dict = Depends(current_user)):
 # ---------- 승인 ----------
 @app.get('/api/approvals/pending', tags=['승인'], summary='API-06 승인 대기 교체 요청 (반장용)')
 def approvals_pending(user: dict = Depends(current_user)):
+    """아직 승인·반려되지 않은 교체 요청 (오래된 순, 내 담당 분야만)"""
     with db() as conn:
         rows = conn.execute(
             """SELECT a.action_id, a.alarm_id, al.domain, al.group_key, al.stand, u.username AS requested_by,
@@ -431,6 +493,7 @@ class ApprovalIn(BaseModel):
 
 @app.post('/api/actions/{action_id}/approval', status_code=201, tags=['승인'], summary='API-07 교체 요청 승인·반려 (같은 분야 반장만)')
 def post_approval(action_id: int, body: ApprovalIn, user: dict = Depends(current_user)):
+    """승인·반려 기록. '같은 분야 반장만 승인' 규칙은 DB 트리거가 검사한다."""
     try:
         with db() as conn:
             row = conn.execute(
@@ -453,21 +516,20 @@ def require_permission(conn, user: dict, *perms: str) -> None:
 
 
 # ---------- 판정 방법 비교 ----------
-METHOD_KEY = {'fixed_limit': 'fixed', 'cusum': 'cusum', 'ewma': 'ewma', 'ml': 'model'}
+METHOD_KEY = {'fixed_limit': 'fixed', 'cusum': 'cusum', 'ewma': 'ewma', 'ml': 'model'}   # DB 이름 → 화면 키
 
 
 @app.get('/api/judgments/{judgment_id}/methods', tags=['판정'],
          summary='판정 방법 비교: 같은 코일·같은 스탠드를 고정 상한값·CUSUM·제안 모델로 판정한 결과')
 def judgment_methods(judgment_id: int, user: dict = Depends(current_user)):
+    """같은 코일·분야·스탠드를 여러 판정 방법(고정 상한값·CUSUM·EWMA·모델)으로 판정한 결과를 나란히"""
     upto = replay.current()
     with db() as conn:
         base = conn.execute('SELECT coil_id, domain, stand FROM tcm.judgment WHERE judgment_id = %s AND row_num <= %s',
                             (judgment_id, upto)).fetchone()
         if not base:
             raise ApiError(404, 'not_found', '판정이 없거나 아직 재생 위치에 도달하지 않았습니다')
-        allowed = domain_filter(user)
-        if allowed is not None and base['domain'] not in allowed:
-            raise ApiError(403, 'forbidden', '담당 분야가 아닌 판정입니다')
+        check_domain(user, base['domain'], '판정')
         # 비교용 실행은 is_active=false로 적재한다 (분야마다 활성 실행은 1개라 경보·화면에는 영향 없음)
         rows = conn.execute(
             """SELECT j.judgment_id, j.decision, j.score, j.prob, r.method, r.rule_version, r.model_name,
@@ -490,6 +552,7 @@ def judgment_methods(judgment_id: int, user: dict = Depends(current_user)):
 def approvals_history(limit: int = Query(100, ge=1, le=500),
                       before: Optional[int] = Query(None, description='다음 페이지: 직전 응답의 next_before'),
                       user: dict = Depends(current_user)):
+    """승인·반려 이력 (요청자·결정자·사유). approval_id 커서로 페이지를 넘긴다."""
     with db() as conn:
         require_permission(conn, user, 'approval.decide', 'report.view')
         rows = conn.execute(
@@ -514,6 +577,7 @@ ROLES = ('operator', 'engineer', 'lead', 'manager', 'admin', 'viewer')
 SCOPES = ('all', 'workroll', 'bearing', 'electrical', 'reduction')
 USERNAME_RE = re.compile(r'^[A-Za-z0-9_.-]{3,32}$')
 
+# 계정 + 담당 분야 배열. 뒤에 WHERE/GROUP BY를 붙여 쓴다.
 USER_SQL = """
 SELECT u.user_id, u.username, u.role, u.is_active AS active, u.must_change_password, u.created_at,
        coalesce(array_agg(s.domain ORDER BY s.domain) FILTER (WHERE s.domain IS NOT NULL), '{}') AS domains
@@ -526,7 +590,8 @@ def user_out(r: dict) -> dict:
 
 
 def clean_domains(domains: list) -> list:
-    picked = list(dict.fromkeys(domains))
+    """담당 분야 입력 정리: 중복 제거 → 빈 값·없는 분야 거부 → 'all'이 있으면 ['all'] 하나로"""
+    picked = list(dict.fromkeys(domains))     # 순서를 지키며 중복 제거
     if not picked:
         raise ApiError(400, 'invalid_input', '담당 분야를 하나 이상 고르세요 (전 분야는 all)')
     bad = [d for d in picked if d not in SCOPES]
@@ -535,7 +600,15 @@ def clean_domains(domains: list) -> list:
     return ['all'] if 'all' in picked else picked
 
 
+def set_scopes(conn, user_id: int, domains: list) -> None:
+    """계정의 담당 분야를 domains로 통째로 바꾼다 (한 번의 executemany로 일괄 INSERT)"""
+    conn.execute('DELETE FROM tcm.user_scope WHERE user_id = %s', (user_id,))
+    with conn.cursor() as cur:
+        cur.executemany('INSERT INTO tcm.user_scope (user_id, domain) VALUES (%s, %s)', [(user_id, d) for d in domains])
+
+
 def temp_password(n: int = 10) -> str:
+    """임시 비밀번호: 영문·숫자를 섞은 n자리 (암호학적 난수 secrets 사용)"""
     alphabet = string.ascii_letters + string.digits          # 영문·숫자만 (.env 규칙과 같게)
     while True:
         pw = ''.join(secrets.choice(alphabet) for _ in range(n))
@@ -573,6 +646,7 @@ def users_list(user: dict = Depends(current_user)):
 
 @app.post('/api/users', status_code=201, tags=['계정'], summary='계정 추가 (시스템 관리자)')
 def users_create(body: UserIn, user: dict = Depends(current_user)):
+    """새 계정. 비밀번호는 bcrypt(cost 12)로 저장하고, 첫 로그인 때 바꾸게 표시한다."""
     if not USERNAME_RE.match(body.username):
         raise ApiError(400, 'invalid_input', '아이디는 영문·숫자·_ . - 3~32자')
     domains = clean_domains(body.domains)
@@ -583,8 +657,7 @@ def users_create(body: UserIn, user: dict = Depends(current_user)):
                 """INSERT INTO tcm.app_user (username, password_hash, role, must_change_password)
                    VALUES (%s, crypt(%s, gen_salt('bf', 12)), %s, true) RETURNING user_id""",
                 (body.username, body.password, body.role)).fetchone()['user_id']
-            for d in domains:
-                conn.execute('INSERT INTO tcm.user_scope (user_id, domain) VALUES (%s, %s)', (uid, d))
+            set_scopes(conn, uid, domains)
             return user_out(get_user(conn, uid))
     except psycopg.errors.UniqueViolation:
         raise ApiError(409, 'duplicate', '이미 있는 아이디입니다')
@@ -594,6 +667,7 @@ def users_create(body: UserIn, user: dict = Depends(current_user)):
 
 @app.patch('/api/users/{user_id}', tags=['계정'], summary='역할·담당 분야·사용 여부 변경 (시스템 관리자)')
 def users_update(user_id: int, body: UserPatch, user: dict = Depends(current_user)):
+    """보낸 항목만 바꾼다. 관리자가 자기 계정을 잠그는 실수를 막기 위해 내 역할·사용 여부는 못 바꾼다."""
     domains = None if body.domains is None else clean_domains(body.domains)
     try:
         with db() as conn:
@@ -606,9 +680,7 @@ def users_update(user_id: int, body: UserPatch, user: dict = Depends(current_use
                     """UPDATE tcm.app_user SET role = coalesce(%s, role), is_active = coalesce(%s, is_active)
                        WHERE user_id = %s""", (body.role, body.active, user_id))
             if domains is not None:
-                conn.execute('DELETE FROM tcm.user_scope WHERE user_id = %s', (user_id,))
-                for d in domains:
-                    conn.execute('INSERT INTO tcm.user_scope (user_id, domain) VALUES (%s, %s)', (user_id, d))
+                set_scopes(conn, user_id, domains)
             return user_out(get_user(conn, user_id))
     except psycopg.Error as e:
         raise db_error(e)
@@ -633,6 +705,7 @@ class PasswordIn(BaseModel):
 
 @app.post('/api/auth/password', tags=['인증'], summary='내 비밀번호 변경 (임시 비밀번호를 받은 뒤 등)')
 def change_password(body: PasswordIn, user: dict = Depends(current_user)):
+    """지금 비밀번호 확인과 변경을 UPDATE 한 번으로 처리한다 (틀리면 바뀐 행이 없음)"""
     if body.current_password == body.new_password:
         raise ApiError(400, 'invalid_input', '새 비밀번호가 지금 비밀번호와 같습니다')
     with db() as conn:

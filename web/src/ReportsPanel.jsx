@@ -2,31 +2,43 @@
 //  1) 분야·스탠드별 요약 지표   2) 경보·조치 이력 보고서
 //  3) 경보별 판정 점수 추세 + 추세선   4) 하중-토크 산점도 (분야 구분 + 회귀선)
 // 내려받기: CSV(엑셀용 UTF-8 BOM) · PNG(차트) · 인쇄/PDF(브라우저 인쇄 창)
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+//
+// [흐름] '데이터 불러오기' → loadReportData()가 경보 목록·경보 상세·판정 상세를 모아 records로 만듦
+//        → useMemo로 표·차트용 값 계산 → 화면 / CSV / PNG / 인쇄
+// [성능] 이 패널은 재생 위치(replay)를 받아 1초마다 다시 그려지므로, 차트는 memo로 감싸
+//        데이터가 바뀔 때만 다시 그린다 (산점도는 점이 수백 개라 차이가 큼)
+import React, {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Download, FileSpreadsheet, Image as ImageIcon, Printer, RefreshCw} from 'lucide-react';
 
 const DOMAIN_COLORS = {workroll:'#3b8beb', bearing:'#e8a33d', electrical:'#a874e8', reduction:'#2fb59a'};
 const DOMAIN_ORDER = ['workroll','bearing','electrical','reduction'];
 const STANDS = ['1','2','3','4','5'];
-const LIMIT_OPTIONS = [100, 200, 500];
-const CONCURRENCY = 4;
+const LIMIT_OPTIONS = [100, 200, 500];   // '범위' 선택지: 최근 경보 몇 건을 분석할지
+const CONCURRENCY = 4;                   // 경보 상세·판정 상세를 동시에 몇 개씩 요청할지 (서버 부담 제한)
 
 /* ---------------- 공통 유틸 ---------------- */
-const num = v => { const n = Number(v); return Number.isFinite(n) ? n : null; };
+const num = v => { const n = Number(v); return Number.isFinite(n) ? n : null; };   // 숫자로 못 바꾸면 null
+// 'S3'·'3'·3 → '3' (스탠드 표기 통일)
 export const standKey = s => (s == null || s === '' ? null : String(s).replace(/^s/i, ''));
+// 중앙값 (null·NaN 제외). 첫 조치까지 걸린 시간처럼 한쪽으로 치우친 값의 대표값으로 평균 대신 쓴다
 export const median = arr => {
   const a = arr.filter(v => v != null && Number.isFinite(v)).sort((x, y) => x - y);
   if (!a.length) return null;
   const m = Math.floor(a.length / 2);
   return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
 };
+// 두 시각 사이 분(分). 순서가 거꾸로거나 시각이 잘못되면 null
 export const minutesBetween = (from, to) => {
   const a = Date.parse(from), b = Date.parse(to);
   return Number.isFinite(a) && Number.isFinite(b) && b >= a ? (b - a) / 60000 : null;
 };
-const round = (v, d = 2) => (v == null ? '' : Number(v.toFixed(d)));
-const fmt = (v, d = 2) => (v == null || !Number.isFinite(v) ? '—' : v.toLocaleString('ko-KR', {maximumFractionDigits: d}));
+const round = (v, d = 2) => (v == null ? '' : Number(v.toFixed(d)));   // CSV용 반올림 (빈 값은 빈 칸)
+// 자릿수별 숫자 포맷터를 한 번만 만들어 재사용 (toLocaleString은 부를 때마다 새로 만들어 느림)
+const NUM_FMTS = {};
+const numFmt = d => (NUM_FMTS[d] ||= new Intl.NumberFormat('ko-KR', {maximumFractionDigits: d}));
+const fmt = (v, d = 2) => (v == null || !Number.isFinite(v) ? '—' : numFmt(d).format(v));
 const pct = v => (v == null || !Number.isFinite(v) ? '—' : `${(v * 100).toFixed(1)}%`);
+// 파일 이름용 시각 문자열: 20261207_0943
 export const stamp = () => {
   const d = new Date(), p = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`;
@@ -48,6 +60,7 @@ export function ols(points) {
   return {n, slope, intercept, r, r2: r * r};
 }
 
+// 축 눈금: 1·2·5·10 단위로 보기 좋은 간격을 골라 min~max를 덮는 눈금 목록을 만든다
 function niceTicks(min, max, count = 5) {
   if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, 1];
   if (min === max) { min -= 1; max += 1; }
@@ -60,8 +73,9 @@ function niceTicks(min, max, count = 5) {
   for (let v = lo; v <= hi + step / 2; v += step) ticks.push(Number(v.toPrecision(12)));
   return ticks;
 }
-const tickLabel = v => v.toLocaleString('ko-KR', {maximumFractionDigits: 3});
+const tickLabel = v => numFmt(3).format(v);
 
+// columns: [{label, key}] 또는 [{label, value: row => 값}] 형식으로 CSV 문자열을 만든다
 export function toCsv(columns, rows) {
   const esc = v => {
     if (v == null) return '';
@@ -72,6 +86,7 @@ export function toCsv(columns, rows) {
   for (const r of rows) lines.push(columns.map(c => esc(typeof c.value === 'function' ? c.value(r) : r[c.key])).join(','));
   return '﻿' + lines.join('\r\n'); // BOM: 엑셀에서 한글이 깨지지 않게
 }
+// 메모리의 파일(Blob)을 임시 링크로 내려받게 한다
 export function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -96,6 +111,7 @@ function exportSvgString(svgEl) {
   clone.insertBefore(bg, clone.firstChild);
   return new XMLSerializer().serializeToString(clone);
 }
+// 화면의 SVG 차트 → 이미지로 읽기 → 캔버스(2배 해상도)에 그리기 → PNG로 내려받기
 async function downloadSvgAsPng(svgEl, filename, scale = 2) {
   if (!svgEl) return;
   const vb = (svgEl.getAttribute('viewBox') || '0 0 720 360').split(/\s+/).map(Number);
@@ -111,6 +127,11 @@ async function downloadSvgAsPng(svgEl, filename, scale = 2) {
   if (blob) downloadBlob(blob, filename);
 }
 
+/**
+ * items마다 fn을 실행하되 동시에 limit개까지만 (작업자 limit명이 번갈아 다음 항목을 가져가는 방식)
+ * - 하나가 실패하면 그 결과만 null, 취소(AbortError)는 전체 중단
+ * - onEach(끝난 개수)로 진행률을 알린다
+ */
 export async function mapLimit(items, limit, fn, onEach, signal) {
   const out = new Array(items.length);
   let next = 0, done = 0;
@@ -127,6 +148,13 @@ export async function mapLimit(items, limit, fn, onEach, signal) {
 }
 
 /* ---------------- 데이터 불러오기 ---------------- */
+/**
+ * 분석용 데이터 모으기 (3단계)
+ *  1) 경보 목록: 100건씩 페이지를 넘기며 limit건까지 (스탠드 필터는 여기서 거름)
+ *  2) 경보 상세: 조치 이력·점수 추이
+ *  3) 판정 상세: 최신 판정의 원본 측정값(하중·토크) — 산점도용
+ * truncated: 범위(limit)보다 경보가 더 있어 일부만 불러왔는지
+ */
 async function loadReportData({api, domain, stand, limit, signal, onProgress}) {
   const alarms = [];
   let before = null, truncated = false;
@@ -169,6 +197,7 @@ async function loadReportData({api, domain, stand, limit, signal, onProgress}) {
 }
 
 /* ---------------- 지표 계산 ---------------- */
+// 경보 한 건 → 보고서 한 줄 (첫 조치까지·종결까지 걸린 시간, 마지막 조치, 오판·교체 요청 여부)
 function buildAlarmRows(records, L) {
   return records.map(({alarm: a, actions, trend}) => {
     const acts = actions.slice().sort((x, y) => Date.parse(x.created_at) - Date.parse(y.created_at));
@@ -205,6 +234,7 @@ function buildAlarmRows(records, L) {
   });
 }
 
+// 분야별 + 전체 요약 지표. coils(처리한 코일 수)가 있으면 1,000코일당 경보 수도 계산
 function buildSummary(rows, coils) {
   const groups = [...DOMAIN_ORDER.map(d => ({key: d, rows: rows.filter(r => r.domain === d)})), {key: 'all', rows}];
   return groups.map(({key, rows: rs}) => {
@@ -226,7 +256,9 @@ function buildSummary(rows, coils) {
 }
 
 /* ---------------- 차트 ---------------- */
+// 차트 공통 크기: 가로·세로와 왼쪽·오른쪽·위·아래 여백(px, SVG 좌표)
 const CH = {w: 720, h: 380, l: 64, r: 20, t: 44, b: 52};
+// 눈금선·눈금 글자·축 제목
 function Axes({xTicks, yTicks, X, Y, xTitle, yTitle}) {
   return <g fontSize="11" fill="currentColor">
     {yTicks.map(v => <g key={`y${v}`}><line x1={CH.l} x2={CH.w - CH.r} y1={Y(v)} y2={Y(v)} stroke="currentColor" strokeOpacity=".12"/><text x={CH.l - 8} y={Y(v) + 4} textAnchor="end" fillOpacity=".75">{tickLabel(v)}</text></g>)}
@@ -237,6 +269,7 @@ function Axes({xTicks, yTicks, X, Y, xTitle, yTitle}) {
     <text transform={`translate(16 ${(CH.t + CH.h - CH.b) / 2}) rotate(-90)`} textAnchor="middle" fontSize="12" fontWeight="600">{yTitle}</text>
   </g>;
 }
+// 값 범위에 여백(pad 비율)을 더한 축 범위
 function scaleFor(values, pad = 0.06) {
   const v = values.filter(Number.isFinite);
   if (!v.length) return {lo: 0, hi: 1};
@@ -246,7 +279,8 @@ function scaleFor(values, pad = 0.06) {
   return {lo, hi};
 }
 
-const TrendChart = React.forwardRef(function TrendChart({points, fit, threshold, title}, ref) {
+// 판정 점수 추세: 점·선 + 최소제곱 추세선 + 판정 기준값(빨간 점선)
+const TrendChart = memo(React.forwardRef(function TrendChart({points, fit, threshold, title}, ref) {
   const xs = points.map(p => p.x), ys = points.map(p => p.y).concat(threshold != null ? [threshold] : []);
   const sx = scaleFor(xs, 0.02), sy = scaleFor(ys);
   const xTicks = niceTicks(sx.lo, sx.hi, 6).filter(v => v >= sx.lo && v <= sx.hi);
@@ -266,9 +300,10 @@ const TrendChart = React.forwardRef(function TrendChart({points, fit, threshold,
       {threshold != null && <><line x1={CH.l + 234} x2={CH.l + 248} y1="16.5" y2="16.5" stroke="#e5484d" strokeDasharray="4 3" strokeWidth="1.5"/><text x={CH.l + 254} y="20">판정 기준값</text></>}
     </g>
   </svg>;
-});
+}));
 
-const ScatterChart = React.forwardRef(function ScatterChart({series, title, labels}, ref) {
+// 하중-토크 산점도: 분야별 색 + 분야별 회귀선. focus=false인 점(같은 코일의 다른 스탠드)은 연하게
+const ScatterChart = memo(React.forwardRef(function ScatterChart({series, title, labels}, ref) {
   const all = series.flatMap(s => s.points);
   const sx = scaleFor(all.map(p => p.x)), sy = scaleFor(all.map(p => p.y));
   const xTicks = niceTicks(sx.lo, sx.hi, 6).filter(v => v >= sx.lo && v <= sx.hi);
@@ -287,10 +322,16 @@ const ScatterChart = React.forwardRef(function ScatterChart({series, title, labe
       {series.map((s, i) => <g key={`lg${s.key}`} transform={`translate(${CH.l + 6 + i * 150} 16)`}><circle cx="5" cy="0" r="4.5" fill={s.color}/><text x="15" y="4">{labels[s.key] || s.key} · n={s.points.length}</text></g>)}
     </g>
   </svg>;
-});
+}));
 
-const StandBarChart = React.forwardRef(function StandBarChart({rows, labels}, ref) {
-  const data = STANDS.map(st => ({st, by: DOMAIN_ORDER.map(d => rows.filter(r => r.stand === st && r.domain === d).length)}));
+// 스탠드별·분야별 경보 건수 묶음 막대
+const StandBarChart = memo(React.forwardRef(function StandBarChart({rows, labels}, ref) {
+  // 스탠드 × 분야 건수표를 한 번 훑어서 만든다 (예전: 스탠드·분야 조합 20번 × 전체 훑기)
+  const data = STANDS.map(st => ({st, by: DOMAIN_ORDER.map(() => 0)}));
+  for (const r of rows) {
+    const si = STANDS.indexOf(r.stand), di = DOMAIN_ORDER.indexOf(r.domain);
+    if (si >= 0 && di >= 0) data[si].by[di] += 1;
+  }
   const max = Math.max(1, ...data.flatMap(d => d.by));
   const yTicks = niceTicks(0, max, 4).filter(v => v >= 0);
   const top = yTicks[yTicks.length - 1] || 1;
@@ -313,13 +354,18 @@ const StandBarChart = React.forwardRef(function StandBarChart({rows, labels}, re
       {DOMAIN_ORDER.map((d, i) => <g key={d} transform={`translate(${CH.l + i * 96} 20)`}><rect x="0" y="-8" width="11" height="11" rx="2" fill={DOMAIN_COLORS[d]}/><text x="16" y="2">{labels[d]}</text></g>)}
     </g>
   </svg>;
-});
+}));
 
 /* ---------------- 화면 ---------------- */
 function DlButton({icon: Icon = Download, children, ...props}) {
   return <button type="button" className="mvp-report-dl" {...props}><Icon size={15} aria-hidden="true"/>{children}</button>;
 }
 
+/**
+ * 분석 산출물 탭 화면
+ *  01 요약 지표 · 02 경보·조치 이력 · 03 점수 추세 · 04 하중-토크 산점도 · 05 오판 사유 분석
+ * 담당 분야가 하나뿐인 계정은 그 분야로 시작한다.
+ */
 export default function ReportsPanel({api, user, replay, labels}) {
   const L = labels;
   const [domain, setDomain] = useState(() => {
@@ -353,6 +399,7 @@ export default function ReportsPanel({api, user, replay, labels}) {
 
   useEffect(() => () => controllerRef.current?.abort(), []);
 
+  // 재생 구간에서 지금까지 처리한 코일 수 (1,000코일당 경보 계산용)
   const coils = useMemo(() => {
     const row = num(replay?.row_num), start = num(replay?.start_row);
     return row != null && start != null && row >= start ? row - start + 1 : null;
@@ -451,6 +498,7 @@ export default function ReportsPanel({api, user, replay, labels}) {
     {label: '교체 요청', key: 'replaced'}, {label: '첫 조치까지 중앙값(분)', value: r => round(r.ack_med, 1)}, {label: '종결까지 중앙값(분)', value: r => round(r.close_med, 1)},
   ];
 
+  // 보고서 인쇄: 보이지 않는 iframe에 인쇄용 HTML(흰 배경 차트 포함)을 넣고 브라우저 인쇄 창을 연다
   const printReport = () => {
     const svg = ref => (ref.current ? exportSvgString(ref.current) : '');
     const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
