@@ -1,17 +1,30 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+/*
+ * 5-Stand 냉간압연 3D 디지털 트윈 (three.js)
+ *
+ * [구조]
+ *   - 장면(조명·공장 건물·코일·스탠드 5개·스트립)은 처음 한 번만 만든다 (useEffect, 의존성 [])
+ *   - 이후 바뀌는 값(스탠드 상태·선택·재생 여부)은 api ref로 애니메이션 루프에 넘겨,
+ *     React 렌더 때마다 장면을 새로 만들지 않는다
+ *   - 마우스를 올리면 Raycaster로 어느 스탠드인지 찾아 선택·말풍선 표시
+ *
+ * [성능 최적화]
+ *   - 바뀐 것이 없으면 GPU 렌더를 건너뛴다 (선택·상태·크기 변경, 롤 회전, 경고 깜빡임이 있을 때만 그림)
+ *   - 화면 밖으로 스크롤되면(IntersectionObserver) 애니메이션 루프를 멈춘다
+ *   - 모양이 같은 부품(볼트·롤 띠)은 geometry를 공유해 GPU 메모리를 줄인다
+ *   - React.memo: 부모가 1초마다 다시 그려져도 props가 같으면 이 컴포넌트는 건너뛴다
+ *
+ * 형상·움직임은 모니터링 화면용 시각 표현이며, 실제 치수나 RPM을 재현한 공학 모델이 아니다.
+ */
+import React, { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 
 const STATUS_NAME = { normal: '라벨 정상', pending: '수신 대기', warning: '라벨 이상' };
-const STATUS_COLOR = { normal: 0x43dfc5, pending: 0xf4bf65, warning: 0xff687d };
+const STATUS_COLOR = { normal: 0x43dfc5, pending: 0xf4bf65, warning: 0xff687d };   // 청록 / 노랑 / 빨강
+const ROLL_DIRECTIONS = [0.58, -1, 1, -0.58];   // 위 받침롤·위 작업롤·아래 작업롤·아래 받침롤의 회전 방향·비율
 
-/**
- * SteelTrust 5-Stand tandem cold rolling mill digital twin.
- * Geometry and animation are visual representations for monitoring UI;
- * they are not a dimensionally accurate engineering model or calibrated RPM simulation.
- */
-export default function StandScene3D({ stands = [], selected, onSelect, running = false, connected = false }) {
+function StandScene3D({ stands = [], selected, onSelect, running = false, connected = false }) {
   const mount = useRef(null);
-  const api = useRef({});
+  const api = useRef({});          // 애니메이션 루프가 읽는 최신 props (렌더마다 갱신)
   const popover = useRef(null);
   const [hover, setHover] = useState(null);
   const [tooltip, setTooltip] = useState({ x: 0, y: 0 });
@@ -29,7 +42,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
       return undefined;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.7));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.7));   // 고해상도 화면에서도 1.7배까지만 (GPU 부하 제한)
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.24;
@@ -43,6 +56,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     scene.background = null;
     scene.fog = new THREE.Fog(0x0b1d2b, 48, 94);
 
+    // 원근감 없는 정사영 카메라: 스탠드 5개가 같은 크기로 보여 비교하기 쉽다
     const camera = new THREE.OrthographicCamera(-43, 43, 18.5, -18.5, 0.1, 180);
     // Frame the rolling line itself (pay-off reel → S1~S5 → recoiler, incl. nameplates),
     // not the whole hall. The frustum is fitted to this box for any stage aspect ratio.
@@ -50,6 +64,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     const FIT_PADDING = 1.07; // 1.0 = touching the stage edges
     const fitCorners = [];
     for (const x of [FIT_BOX.min.x, FIT_BOX.max.x]) for (const y of [FIT_BOX.min.y, FIT_BOX.max.y]) for (const z of [FIT_BOX.min.z, FIT_BOX.max.z]) fitCorners.push(new THREE.Vector3(x, y, z));
+    // 화면 비율이 바뀌어도 압연 라인 전체(FIT_BOX)가 꽉 차게 보이도록 카메라 범위를 다시 맞춘다
     const setView = (aspect = 2.2) => {
       camera.position.set(6.5, 13.5, 49);
       camera.lookAt(0, 3.1, 0);
@@ -75,6 +90,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     };
     setView();
 
+    // 조명: 전체 밝기(Ambient·Hemisphere) + 그림자를 만드는 주광(key) + 윤곽광(rim) + 보조 점광원
     scene.add(new THREE.AmbientLight(0x9abbd0, 0.95));
     const hemi = new THREE.HemisphereLight(0xb9e5ff, 0x172332, 1.45);
     hemi.position.set(0, 22, 0);
@@ -104,6 +120,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     rightLamp.position.set(17, 8, -1);
     scene.add(rightLamp);
 
+    // 금속 재질 생성 도우미 (clearcoat로 코팅된 금속 느낌)
     const physical = (color, metalness = 0.72, roughness = 0.3, extra = {}) => new THREE.MeshPhysicalMaterial({
       color,
       metalness,
@@ -131,8 +148,16 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
       dark: physical(0x182a39, 0.55, 0.4),
     };
 
+    // ---- 부품 생성 도우미 ----
+    // 같은 크기·모양의 geometry는 한 번만 만들어 공유한다 (볼트 40개 → 1개, 롤 띠 60개 → 2개 등)
+    const geometryCache = new Map();
+    const sharedGeometry = (key, create) => {
+      if (!geometryCache.has(key)) geometryCache.set(key, create());
+      return geometryCache.get(key);
+    };
+
     const addBox = (parent, size, position, material, options = {}) => {
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), material);
+      const mesh = new THREE.Mesh(sharedGeometry(`box:${size.join(',')}`, () => new THREE.BoxGeometry(...size)), material);
       mesh.position.set(...position);
       if (options.rotation) mesh.rotation.set(...options.rotation);
       mesh.castShadow = options.castShadow !== false;
@@ -142,21 +167,13 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     };
 
     const addCylinderZ = (parent, radius, length, position, material, segments = 48) => {
-      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, segments), material);
+      const mesh = new THREE.Mesh(sharedGeometry(`cyl:${radius},${length},${segments}`, () => new THREE.CylinderGeometry(radius, radius, length, segments)), material);
       mesh.rotation.x = Math.PI / 2;
       mesh.position.set(...position);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       parent.add(mesh);
       return mesh;
-    };
-
-    const addLine = (parent, points, color, opacity = 0.65) => {
-      const geometry = new THREE.BufferGeometry().setFromPoints(points.map(p => new THREE.Vector3(...p)));
-      const material = new THREE.LineBasicMaterial({ color, transparent: true, opacity });
-      const line = new THREE.Line(geometry, material);
-      parent.add(line);
-      return line;
     };
 
     const factory = new THREE.Group();
@@ -187,9 +204,11 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     }
     addBox(factory, [78, 0.48, 0.5], [0, 12.7, -6.4], materials.frameLight);
     addBox(factory, [78, 0.34, 0.5], [0, 10.3, -6.3], materials.frame);
+    // 천장 보와 조명등 (조명 재질은 9개가 같으므로 하나만 만들어 공유)
+    const ceilingLampMat = new THREE.MeshStandardMaterial({ color: 0xbfe9f5, emissive: 0x5d9eae, emissiveIntensity: 0.5, metalness: 0.1, roughness: 0.3 });
     for (let x = -32; x <= 32; x += 8) {
       addBox(factory, [0.3, 0.3, 13], [x, 11.9, -0.2], materials.frame);
-      addBox(factory, [2.0, 0.12, 0.65], [x, 10.85, 1.2], new THREE.MeshStandardMaterial({ color: 0xbfe9f5, emissive: 0x5d9eae, emissiveIntensity: 0.5, metalness: 0.1, roughness: 0.3 }));
+      addBox(factory, [2.0, 0.12, 0.65], [x, 10.85, 1.2], ceilingLampMat);
     }
 
     const safetyYellow = new THREE.MeshStandardMaterial({ color: 0xdba12d, metalness: 0.25, roughness: 0.48 });
@@ -231,7 +250,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     const arrowGeometry = new THREE.ShapeGeometry(arrowShape);
     const stripZones = [];
 
-    // Entry and exit coils with mandrels and support cradles.
+    // 입측(PAY-OFF)·출측(RECOILER) 코일과 받침대, 이름표(캔버스 글자 → 텍스처)
     const addCoil = (x, label) => {
       const group = new THREE.Group();
       group.position.x = x;
@@ -263,25 +282,27 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     addCoil(-18.2, 'PAY-OFF');
     addCoil(18.2, 'RECOILER');
 
-    const rollSets = [];
+    // 스탠드별로 애니메이션 루프에서 바꿀 대상들 (인덱스 = 스탠드 번호 - 1)
+    const rollSets = [];         // 롤 4개(회전)
     const standsGroup = [];
-    const clickable = [];
-    const indicatorMats = [];
-    const highlightMats = [];
-    const nameplates = [];
-    const selectionFrames = [];
+    const clickable = [];        // 마우스 판정용 투명 상자
+    const indicatorMats = [];    // 상단 상태 표시등
+    const highlightMats = [];    // 바닥 고리(선택·상태 색)
+    const nameplates = [];       // S1~S5 이름표 다시 그리기 함수
+    const selectionFrames = [];  // 선택 시 보이는 외곽선
 
+    // 롤 하나: 회전축(pivot) + 몸통 + 띠 3개 + 양끝 축. pivot.rotation.z를 돌려 회전을 표현한다
     const makeRoll = (group, y, radius, length, material) => {
       const pivot = new THREE.Group();
       pivot.position.set(0, y, 0);
       group.add(pivot);
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, 56), material);
+      const body = new THREE.Mesh(sharedGeometry(`roll:${radius},${length}`, () => new THREE.CylinderGeometry(radius, radius, length, 56)), material);
       body.rotation.x = Math.PI / 2;
       body.castShadow = true;
       body.receiveShadow = true;
       pivot.add(body);
       for (const z of [-length / 2 + 0.18, 0, length / 2 - 0.18]) {
-        const band = new THREE.Mesh(new THREE.TorusGeometry(radius + 0.012, 0.018, 7, 56), materials.rollerDark);
+        const band = new THREE.Mesh(sharedGeometry(`band:${radius}`, () => new THREE.TorusGeometry(radius + 0.012, 0.018, 7, 56)), materials.rollerDark);
         band.position.z = z;
         pivot.add(band);
       }
@@ -292,6 +313,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
       return pivot;
     };
 
+    // 스탠드 이름표(S1~S5 + 상태 점). 선택 여부·상태 색이 바뀔 때만 캔버스를 다시 그린다 (매 프레임 X)
     const makeNameplate = (index, group) => {
       const canvas = document.createElement('canvas');
       canvas.width = 320; canvas.height = 144;
@@ -351,7 +373,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
         for (const z of [-2.0, 2.0]) {
           addBox(group, [1.0, 0.86, 0.55], [0, y, z], materials.bearing);
           addBox(group, [0.56, 0.46, 0.16], [0, y, z + Math.sign(z) * 0.3], materials.edge);
-          const bolt = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 10), materials.motorCap);
+          const bolt = new THREE.Mesh(sharedGeometry('bolt', () => new THREE.SphereGeometry(0.075, 12, 10)), materials.motorCap);
           bolt.position.set(-0.28, y, z + Math.sign(z) * 0.39);
           group.add(bolt);
         }
@@ -422,10 +444,12 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
       stripZones.push({ left, length, marks, phase: 0 });
     }
 
+    // ---- 마우스 → 스탠드 선택 ----
     const ray = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     const state = { hovered: -1 };
 
+    // 화면 좌표를 -1~1로 바꿔 광선을 쏘고, 맞은 투명 상자의 스탠드 번호를 돌려준다 (없으면 -1)
     const pick = (ev) => {
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1);
@@ -467,6 +491,11 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     window.addEventListener('blur', pointerLeave);
     window.addEventListener('scroll', pointerLeave, true);
 
+    // ---- 렌더링 제어 ----
+    let needsRender = true;      // 다음 프레임에 반드시 그려야 하는지 (크기 변경 등)
+    let lastSignature = '';      // 직전에 그린 화면 상태 요약 (같으면 다시 그릴 필요 없음)
+    let visible = true;          // 화면에 보이는지 (스크롤로 벗어나면 false)
+
     const resize = () => {
       pointerLeave();
       const width = Math.max(host.clientWidth, 300);
@@ -475,6 +504,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
       // the canvas at its DPR-scaled intrinsic CSS size and causes page overflow.
       renderer.setSize(width, height, true);
       setView(width / height);
+      needsRender = true;
     };
     resize();
     const observer = new ResizeObserver(resize);
@@ -483,24 +513,43 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     let frameId;
     let active = true;
     let previousFrame = performance.now();
-    const rates = [0, 0, 0, 0, 0];
+    const rates = [0, 0, 0, 0, 0];   // 스탠드별 현재 회전 속도 (목표 속도로 부드럽게 따라감)
+
+    // 화면 밖이면 루프를 멈추고, 다시 보이면 이어서 돈다
+    const visibility = new IntersectionObserver(([entry]) => {
+      const nowVisible = entry.isIntersecting;
+      if (nowVisible && !visible && active) {
+        visible = true;
+        needsRender = true;
+        previousFrame = performance.now();
+        cancelAnimationFrame(frameId);   // 혹시 남은 예약이 있으면 지워 루프가 두 개 돌지 않게
+        frameId = requestAnimationFrame(animate);
+      } else {
+        visible = nowVisible;
+      }
+    });
+    visibility.observe(host);
+
+    // 매 프레임: 롤 회전·스트립 화살표 이동 → 스탠드 색·선택 표시 갱신 → (바뀐 게 있을 때만) 그리기
     const animate = (now = performance.now()) => {
-      if (!active) return;
+      if (!active || !visible) return;   // 멈춤: 위 IntersectionObserver가 다시 시작시킨다
       const current = api.current.stands || [];
       const t = now * 0.006;
-      const dt = Math.max(0, Math.min(0.05, (now - previousFrame) / 1000));
+      const dt = Math.max(0, Math.min(0.05, (now - previousFrame) / 1000));   // 프레임 간격(초). 탭 전환 후 큰 점프 방지
       previousFrame = now;
       const moving = api.current.running && api.current.connected && !document.hidden;
+      let animating = false;             // 이번 프레임에 움직이는 것이 있는지
 
       for (let i = 0; i < 5; i++) {
         const raw = current[i]?.speed;
         const speed = raw == null ? 0 : Number(raw);
         const target = moving && Number.isFinite(speed) && speed > 0 ? Math.min(speed, 25) : 0;
         rates[i] = target === 0 ? 0 : rates[i] + (target - rates[i]) * Math.min(1, dt * 8);
+        if (rates[i] === 0) continue;    // 멈춘 스탠드는 롤·화살표 계산을 건너뜀
+        animating = true;
         const visual = rates[i] * 0.48;
-        const directions = [0.58, -1, 1, -0.58];
         rollSets[i].forEach((roll, j) => {
-          roll.rotation.z = (roll.rotation.z + directions[j] * visual * dt) % (Math.PI * 2);
+          roll.rotation.z = (roll.rotation.z + ROLL_DIRECTIONS[j] * visual * dt) % (Math.PI * 2);
         });
         const zone = stripZones[i];
         zone.phase = (zone.phase + rates[i] * 0.22 * dt) % zone.length;
@@ -511,7 +560,13 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
         });
       }
 
-      standsGroup.forEach((group, i) => {
+      // 상태 요약이 직전과 같으면 색·이름표를 다시 칠할 필요가 없다 (경고 깜빡임은 예외)
+      const signature = `${api.current.connected}|${api.current.selected}|${api.current.hovered}|${current.map(st => st?.status).join(',')}`;
+      const pulsing = api.current.connected && current.some(st => st?.status === 'warning');   // 경고 표시등 깜빡임
+      const changed = signature !== lastSignature;
+      lastSignature = signature;
+
+      if (changed || pulsing) standsGroup.forEach((group, i) => {
         const stand = current[i];
         if (!stand) return;
         const statusColor = !api.current.connected ? STATUS_COLOR.pending : STATUS_COLOR[stand.status] || STATUS_COLOR.pending;
@@ -529,15 +584,21 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
         nameplates[i](emphasized, statusColor);
       });
 
-      renderer.render(scene, camera);
+      // GPU 렌더는 비싸므로(그림자 포함) 화면에 달라질 것이 있을 때만 그린다
+      if (needsRender || changed || pulsing || animating) {
+        renderer.render(scene, camera);
+        needsRender = false;
+      }
       frameId = requestAnimationFrame(animate);
     };
     animate();
 
+    // 정리: 루프·이벤트 해제 후 geometry·재질·텍스처를 GPU에서 모두 해제 (공유된 것은 한 번만)
     return () => {
       active = false;
       cancelAnimationFrame(frameId);
       observer.disconnect();
+      visibility.disconnect();
       renderer.domElement.removeEventListener('pointermove', pointerMove);
       renderer.domElement.removeEventListener('pointerleave', pointerLeave);
       renderer.domElement.removeEventListener('click', click);
@@ -571,6 +632,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     };
   }, []);
 
+  // 렌더마다 최신 props를 ref에 담아 애니메이션 루프가 읽게 한다
   api.current.stands = stands;
   api.current.running = running;
   api.current.connected = connected;
@@ -583,6 +645,7 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
 
   const item = hover === null ? null : stands[hover];
 
+  // 말풍선 위치: 마우스 위쪽에 띄우되, 공간이 없으면 아래로. 패널 밖으로 나가지 않게 자른다
   useLayoutEffect(() => {
     const element = popover.current;
     const stage = mount.current?.parentElement;
@@ -644,3 +707,5 @@ export default function StandScene3D({ stands = [], selected, onSelect, running 
     </section>
   );
 }
+
+export default memo(StandScene3D);
