@@ -30,43 +30,7 @@ from sklearn.base import clone
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fs_v3 as F  # noqa: E402
-
-# 모델 키 → 정답 컬럼 (스탠드 분야는 5개 중 하나라도 이상이면 1)
-TARGETS = {
-    "reduction": ["Anomaly_Reduction"],
-    "workroll": [f"Anomaly_WorkRoll_{s}" for s in F.ST],
-    "bearing": [f"Anomaly_Bearing_{s}" for s in F.ST],
-    "electric": [f"Anomaly_Electric_{s}" for s in F.ST],
-}
-DOMAIN_OF = {"reduction": "reduction", "workroll": "workroll", "bearing": "bearing", "electric": "electrical"}
-
-
-def _labels(df: pd.DataFrame) -> pd.DataFrame:
-    anom = [c for c in df.columns if c.startswith("Anomaly_")]
-    y = df[anom].apply(lambda c: c.astype(str).str.strip().str.lower().map(
-        {"true": 1, "false": 0, "1": 1, "0": 0, "1.0": 1, "0.0": 0}))
-    if y.isna().any().any():
-        raise ValueError("이상 라벨 값 확인")
-    return pd.DataFrame({k: y[cols].max(axis=1).astype(int) for k, cols in TARGETS.items()})
-
-
-def _read(spec: str) -> tuple[int, pd.DataFrame]:
-    fid, path = spec.split("=", 1)
-    fid = int(fid)
-    if fid == 6:
-        raise SystemExit("파일 6은 QA 전용이라 학습·평가에 쓰지 않습니다")
-    t = pd.read_csv(Path(path).expanduser())
-    t["data_id"] = fid
-    t["row_num"] = np.arange(len(t))
-    return fid, t
-
-
-def sha256(p: Path) -> str:
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""):
-            h.update(b)
-    return h.hexdigest()
+from evaluate import evaluate, labels as _labels, read_csv as _read, sha256  # noqa: E402  평가는 한 곳(evaluate.py)
 
 
 def train(train_df: pd.DataFrame, stats: dict, like: dict, only: list[str] | None) -> dict:
@@ -85,35 +49,6 @@ def train(train_df: pd.DataFrame, stats: dict, like: dict, only: list[str] | Non
         models[key] = m
         print(f"학습 {key}: 코일 {len(X):,}개, 이상 {int(y.loc[ok.to_numpy(), key].sum()):,}개")
     return models
-
-
-def evaluate(eval_df: pd.DataFrame, stats: dict, models: dict, thresholds: dict, batch: int) -> dict:
-    """판정기와 같은 순서·묶음으로 평가. 보류(hold)는 놓친 것으로 센다 (현장에선 경보가 안 나감)."""
-    y = _labels(eval_df)
-    raw = eval_df.drop(columns=[c for c in eval_df.columns if c.startswith("Anomaly_")])
-    S, preds = stats, []
-    for i in range(0, len(raw), batch):
-        r = F.process_batch(raw.iloc[i:i + batch], S)
-        S = r["stats"]
-        preds.append(F.predict_ml(r["features"], models, thresholds))
-    pred = pd.concat(preds, ignore_index=True)
-    out = {}
-    for key in TARGETS:
-        p, t = pred[f"{key}_pred"].to_numpy(), y[key].to_numpy()
-        hold = p < 0
-        tp = int(((p == 1) & (t == 1)).sum())
-        fn = int(((p != 1) & (t == 1)).sum())
-        fp = int(((p == 1) & (t == 0)).sum())
-        normal = int((t == 0).sum())
-        out[DOMAIN_OF[key]] = {
-            "range": f"DS{int(eval_df['data_id'].iloc[0])} 전체 (묶음 {batch})", "evaluated": int(len(t)),
-            "hold": int(hold.sum()), "hold_anomaly": int((hold & (t == 1)).sum()),
-            "threshold": float(thresholds[key]), "TP": tp, "FN": fn, "FP": fp,
-            "recall": tp / max(tp + fn, 1),
-            "false_alarm_per_1000_normal": fp / max(normal, 1) * 1000,
-        }
-    out["_baseline_version_end"] = S.get("baseline_version")
-    return out
 
 
 def main() -> None:
