@@ -31,6 +31,11 @@ DB_DSN = (
 DATA_ID = int(os.getenv('REPLAY_DATA_ID', '5'))
 REPLAY_START = int(os.getenv('REPLAY_START', '2000'))   # 앞 2,000행은 모델 학습 구간
 LAST_ROW = 20004
+# a = 이 API가 재생 구간의 경보를 만든다 (A안: 판정은 미리 적재)
+# worker = 재생 위치만 DB(tcm.replay_state)에 쓰고, 판정·경보는 B안 판정기(worker)가 만든다
+JUDGE_MODE = os.getenv('JUDGE_MODE', 'a')
+if JUDGE_MODE not in ('a', 'worker'):
+    raise RuntimeError("JUDGE_MODE는 a 또는 worker")
 SIM_BASE = datetime(2026, 12, 1, 6, 0, tzinfo=timezone(timedelta(hours=9)))
 SIM_STEP = timedelta(minutes=2)                          # 가상 시각: 코일 1개 = 2분 (원본에 시각이 없음)
 ACT_ROLES = {'operator', 'engineer', 'lead', 'manager', 'admin'}   # viewer는 조회만
@@ -103,7 +108,7 @@ class Replay:
     def __init__(self):
         self.lock = threading.Lock()
         self.row = REPLAY_START          # 현재 재생 위치 (이 행까지 보임)
-        self.fed = REPLAY_START          # 경보를 만든 위치
+        self.fed = REPLAY_START if JUDGE_MODE == 'a' else -1   # A안: 경보를 만든 위치 / B안: DB에 알린 위치
         self.playing = False
         self.speed = 1.0                 # 초당 코일 수
         self.t0 = time.monotonic()
@@ -119,6 +124,15 @@ class Replay:
                 self.playing = False
 
     def _feed(self):
+        if JUDGE_MODE == 'worker':
+            # B안: 위치만 알린다. 판정기가 이 위치까지 판정하고 경보를 만든다
+            if self.row != self.fed:
+                with db() as conn:
+                    conn.execute('''INSERT INTO tcm.replay_state (data_id, row_num) VALUES (%s, %s)
+                                    ON CONFLICT (data_id) DO UPDATE SET row_num = EXCLUDED.row_num, updated_at = now()''',
+                                 (DATA_ID, self.row))
+                self.fed = self.row
+            return
         if self.row > self.fed:
             with db() as conn:
                 conn.execute('SELECT * FROM tcm.feed_alarms(%s::smallint, %s, %s)', (DATA_ID, self.fed, self.row))
@@ -215,7 +229,16 @@ def health():
         with db() as conn:
             n = conn.execute('SELECT count(*) AS n FROM tcm.judgment j JOIN tcm.model_run m USING (run_id) '
                              'WHERE m.is_active AND j.data_id = %s', (DATA_ID,)).fetchone()['n']
-        return {'status': 'ok', 'db': 'ok', 'judgments': n, 'replay': replay.state()}
+            worker = None
+            if JUDGE_MODE == 'worker':
+                worker = conn.execute('''SELECT b.feature_set, b.baseline_version, b.last_row AS judged_row,
+                                                r.fed_row, b.updated_at
+                                         FROM tcm.replay_state r
+                                         LEFT JOIN tcm.feature_baseline b ON b.data_id = r.data_id AND b.is_current
+                                         WHERE r.data_id = %s ORDER BY b.updated_at DESC NULLS LAST LIMIT 1''',
+                                      (DATA_ID,)).fetchone()
+        return {'status': 'ok', 'db': 'ok', 'judgments': n, 'replay': replay.state(),
+                'judge_mode': JUDGE_MODE, 'worker': worker}
     except psycopg.Error as e:
         return JSONResponse(status_code=503, content={'status': 'error', 'db': 'down', 'message': str(e).split('\n')[0]})
 
