@@ -19,7 +19,7 @@ __pycache__/
 # 프론트
 node_modules/
 dist/
-web/android/
+web/android/app/google-services.json
 web/ios/
 *.log
 
@@ -31,3 +31,4 @@ web/ios/
 
 # 내 PC에서만 쓰는 설정 (예: 포트 바꾸기)
 docker-compose.override.yml
+web/android/.idea/

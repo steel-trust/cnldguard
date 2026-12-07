@@ -9,3 +9,4 @@ Dockerfile* text eol=lf
 .env.example text eol=lf
 # 데모 판정 결과: 큰 CSV라 diff 생략
 demo/db_export/* -diff
+web/android/gradlew text eol=lf
