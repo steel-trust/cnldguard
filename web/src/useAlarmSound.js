@@ -64,7 +64,9 @@ export function useAlarmSound(user, active) {
   };
   useEffect(()=>{
     if(!user||!settings.enabled){stop();return;}
-    if(active){if(mode.current!=='alarm'&&mode.current!=='unlock')play('alarm');}
+    // 로그인 직후 재생 권한 확인(unlock)이 끝나지 않았어도 경보가 오면 바로 울린다
+    // (모바일 WebView에서는 unlock 확인이 늦게 끝나, 그 사이 들어온 경보가 소리 없이 지나가던 문제)
+    if(active){if(mode.current!=='alarm')play('alarm');}
     else if(mode.current==='alarm')stop();
   },[user,active,settings.enabled]);
   useEffect(()=>{for(const el of [audio.current,notifyAudio.current])if(el)el.volume=settings.volume/100;},[settings.volume]);

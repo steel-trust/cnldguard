@@ -719,6 +719,8 @@ body:has(.mvp-login,.mvp-shell) {margin:0;background:#08111b;}
 .mvp-shell .mvp-settings-rows {display:grid;gap:14px;}
 .mvp-shell .mvp-settings-range {display:flex;align-items:center;gap:12px;font-size:13px;color:var(--mvp-muted);max-width:420px;}
 .mvp-shell .mvp-settings-range input {flex:1;accent-color:var(--mvp-accent);}
+/* 음량 슬라이더: 일반 입력창용 안쪽 여백·테두리가 붙으면 100%에서도 손잡이 오른쪽에 트랙이 남으므로 제거 */
+.mvp-shell .mvp-settings-range input[type="range"] {min-height:0;height:20px;margin:0;padding:0;border:0;background:transparent;box-shadow:none;}
 .mvp-shell .mvp-settings-range b {min-width:42px;color:var(--mvp-text);font-variant-numeric:tabular-nums;}
 /* 기존 푸시 설정 컴포넌트를 새 디자인에 맞춤 */
 .mvp-shell .mvp-push-legacy .panel {padding:22px;border:1px solid var(--mvp-border);border-radius:16px;background:var(--mvp-panel);}

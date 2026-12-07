@@ -46,7 +46,7 @@
 
 /* SteelTrust dark industrial controls + corrected 3D viewport */
 .mvp-shell select,
-.mvp-shell input:not([type="checkbox"]):not([type="radio"]),
+.mvp-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 .mvp-shell textarea {
   min-height: 40px;
   border: 1px solid var(--mvp-border);
@@ -72,7 +72,7 @@
   color: #eef5fc;
 }
 .mvp-shell select:hover,
-.mvp-shell input:not([type="checkbox"]):not([type="radio"]):hover,
+.mvp-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):hover,
 .mvp-shell textarea:hover {
   border-color: #42657e;
   background-color: #14283a;
@@ -92,7 +92,7 @@
 .mvp-shell input::placeholder,
 .mvp-shell textarea::placeholder { color: #71869a; }
 :root[data-theme="light"] .mvp-shell select,
-:root[data-theme="light"] .mvp-shell input:not([type="checkbox"]):not([type="radio"]),
+:root[data-theme="light"] .mvp-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 :root[data-theme="light"] .mvp-shell textarea { background-color:#fff; color:#172335; }
 :root[data-theme="light"] .mvp-shell select option { background:#fff; color:#172335; }
 .mvp-shell .mvp-action-form select,
