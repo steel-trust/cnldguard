@@ -16,6 +16,7 @@ services:
       CAM_DB_PASSWORD: test-cam-pw
       SEED_USER_PASSWORD: test-seed-pw
       ML_DB_PASSWORD: test-ml-pw
+      WORKER_DB_PASSWORD: test-worker-pw
     tmpfs:
       - /var/lib/postgresql
     healthcheck:

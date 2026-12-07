@@ -100,6 +100,10 @@ def db_error(e: psycopg.Error) -> ApiError:
         return ApiError(409, 'rule_violation', msg)
     if state == '23503':
         return ApiError(400, 'not_found', msg)
+    if state == '42501':
+        return ApiError(403, 'forbidden', msg)
+    if state == 'P0002':
+        return ApiError(404, 'not_found', msg)
     return ApiError(500, 'db_error', msg)
 
 
@@ -137,6 +141,12 @@ class Replay:
             with db() as conn:
                 conn.execute('SELECT * FROM tcm.feed_alarms(%s::smallint, %s, %s)', (DATA_ID, self.fed, self.row))
             self.fed = self.row
+
+    def reset_feed(self):
+        """운영 모델이 바뀌면 경보를 새 실행 기준으로 다시 만든다 (이미 만든 경보는 feed_alarms가 건너뜀)"""
+        with self.lock:
+            self.fed = REPLAY_START if JUDGE_MODE == 'a' else -1
+            self._feed()
 
     def current(self) -> int:
         with self.lock:
@@ -665,3 +675,124 @@ def change_password(body: PasswordIn, user: dict = Depends(current_user)):
     if not ok:
         raise ApiError(400, 'invalid_input', '지금 비밀번호가 틀렸습니다')
     return {'ok': True}
+
+
+# ---------- MLOps: 모델 버전 · 승인 · 되돌리기 ----------
+# 모델 4개(압하·작업롤·베어링·전기)는 한 파일로 함께 움직이므로 버전 태그(v2, v3 …) 단위로 보여 주고 바꾼다
+# 승인·되돌리기는 DB 함수(db/13_model_switch.sql)가 한 트랜잭션으로 한다: 관리자 확인, 분야별 잠금, 승인 기록, 실행 전환
+MODEL_VIEW_ROLES = {'admin', 'manager'}
+TAG_RE = re.compile(r'^[0-9A-Za-z_]{1,20}$')
+DOMAIN_ORDER = ('workroll', 'bearing', 'electrical', 'reduction')
+METRIC_KEYS = ('recall', 'false_alarm_per_1000_normal', 'FN', 'FP', 'hold', 'TP')
+
+
+def _metrics(m: Optional[dict]) -> dict:
+    m = m or {}
+    return {k: m[k] for k in METRIC_KEYS if k in m}
+
+
+@app.get('/api/models', tags=['MLOps'],
+         summary='모델 버전(태그별 4분야)·운영 모델·최근 입력 드리프트·재학습 기록 (관리자·매니저)')
+def models_list(user: dict = Depends(current_user)):
+    if user['role'] not in MODEL_VIEW_ROLES:
+        raise ApiError(403, 'forbidden', '모델 관리는 관리자·매니저만 볼 수 있습니다')
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT v.version_id, tcm.version_tag(v.rule_version) AS tag, v.domain, v.rule_version, v.status,
+                      left(v.sha256, 12) AS sha256, v.train_data, v.test_data, v.mlflow_run_id, v.code_commit,
+                      v.metrics, v.gate, coalesce(r.params->>'engine', 'a') AS engine,
+                      u.username AS approved_by, v.approved_at, v.created_at
+                 FROM tcm.model_version v JOIN tcm.rule r USING (rule_version)
+                 LEFT JOIN tcm.app_user u ON u.user_id = v.approved_by
+                ORDER BY v.created_at, v.version_id""").fetchall()
+        active_ids = [r['version_id'] for r in rows if r['status'] == 'active']
+        drift = []
+        if active_ids:
+            drift = conn.execute(
+                """SELECT from_row, to_row, count(*) FILTER (WHERE flagged) AS flagged, count(*) AS total,
+                          bool_or(is_synthetic) AS synthetic,
+                          (array_agg(feature ORDER BY psi DESC))[1:3] AS top_features, max(psi) AS max_psi,
+                          max(checked_at) AS checked_at
+                     FROM tcm.drift_check WHERE version_id = %s
+                    GROUP BY from_row, to_row ORDER BY to_row DESC LIMIT 20""", (min(active_ids),)).fetchall()
+        jobs = conn.execute(
+            """SELECT j.job_id, j.domain, j.trigger_type, j.status, j.dag_run_id, j.note, j.started_at, j.finished_at,
+                      tcm.version_tag(c.rule_version) AS candidate_tag, c.status AS candidate_status
+                 FROM tcm.retrain_job j LEFT JOIN tcm.model_version c ON c.version_id = j.candidate_version_id
+                ORDER BY j.job_id DESC LIMIT 40""").fetchall()
+
+    out = group_versions(rows, JUDGE_MODE)
+    return {**out, 'drift': drift, 'drift_threshold': {'psi': 0.2, 'retrain_min_features': 3}, 'jobs': jobs}
+
+
+def group_versions(rows: list, judge_mode: str) -> dict:
+    """model_version 행(분야별) → 버전 태그별 묶음 + 운영 태그 + 모드 불일치 안내"""
+    tags: dict = {}
+    for r in rows:
+        t = tags.setdefault(r['tag'], {'tag': r['tag'], 'engine': r['engine'], 'created_at': r['created_at'],
+                                       'domains': {}})
+        gate = r['gate'] or {}
+        t['domains'][r['domain']] = {
+            'version_id': r['version_id'], 'rule_version': r['rule_version'], 'status': r['status'],
+            'sha256': r['sha256'], 'train_data': r['train_data'], 'test_data': r['test_data'],
+            'metrics': _metrics(r['metrics']), 'gate_passed': gate.get('passed'),
+            'gate_manual': bool(gate.get('manual')), 'gate_checks': gate.get('checks'),
+            'mlflow_run_id': r['mlflow_run_id'], 'approved_by': r['approved_by'], 'approved_at': r['approved_at'],
+        }
+    versions = []
+    for t in tags.values():
+        st = [d['status'] for d in t['domains'].values()]
+        t['status'] = ('active' if len(st) == 4 and all(s == 'active' for s in st) else
+                       'rejected' if 'rejected' in st else
+                       'candidate' if all(s == 'candidate' for s in st) else
+                       'retired' if all(s == 'retired' for s in st) else 'mixed')
+        t['can_activate'] = len(st) == 4 and all(s in ('candidate', 'retired') for s in st)
+        t['domains'] = [{'domain': d, **t['domains'][d]} for d in DOMAIN_ORDER if d in t['domains']]
+        versions.append(t)
+    versions.sort(key=lambda t: t['created_at'], reverse=True)
+    active = next((t for t in versions if t['status'] == 'active'), None)
+    note = None
+    if active and active['engine'] == 'worker' and judge_mode != 'worker':
+        note = '운영 모델은 판정기(worker) 모델인데 API가 A안 모드입니다. .env JUDGE_MODE=worker로 바꾸고 판정기를 켜세요'
+    if active and active['engine'] != 'worker' and judge_mode == 'worker':
+        note = '운영 모델은 미리 적재된 판정(A안)인데 API가 worker 모드입니다. 판정기가 꺼져 있으면 경보가 만들어지지 않습니다'
+    return {'judge_mode': judge_mode, 'active_tag': active['tag'] if active else None, 'note': note,
+            'versions': versions}
+
+
+def _switch_result(rows: list, action: str, tag: Optional[str]) -> dict:
+    replay.reset_feed()
+    return {'action': action, 'tag': tag or (rows[0]['rule_version'].rsplit('-', 1)[-1] if rows else None),
+            'judge_mode': JUDGE_MODE,
+            'domains': [{'domain': r['domain'], 'rule_version': r['rule_version'], 'version_id': r['version_id'],
+                         'run_id': r['run_id'], 'engine': r['engine']} for r in rows]}
+
+
+@app.post('/api/models/{tag}/activate', tags=['MLOps'],
+          summary='모델 버전 승인: 그 태그의 4개 분야를 운영으로 (시스템 관리자, 4개 모두 게이트 통과여야 함)')
+def models_activate(tag: str, user: dict = Depends(current_user)):
+    if user['role'] != 'admin':
+        raise ApiError(403, 'forbidden', '모델 승인은 시스템 관리자만 할 수 있습니다')
+    if not TAG_RE.match(tag):
+        raise ApiError(400, 'invalid_input', '버전 태그 형식이 올바르지 않습니다')
+    try:
+        with db() as conn:
+            rows = conn.execute('SELECT * FROM tcm.activate_model(%s, %s::bigint, %s::smallint)',
+                                (tag, user['user_id'], DATA_ID)).fetchall()
+    except psycopg.Error as e:
+        raise db_error(e)
+    return _switch_result(rows, 'activate', tag)
+
+
+@app.post('/api/models/rollback', tags=['MLOps'],
+          summary='모델 되돌리기: 4개 분야 모두 직전 운영 모델로 (시스템 관리자)')
+def models_rollback(user: dict = Depends(current_user)):
+    if user['role'] != 'admin':
+        raise ApiError(403, 'forbidden', '모델 되돌리기는 시스템 관리자만 할 수 있습니다')
+    try:
+        with db() as conn:
+            rows = conn.execute('SELECT * FROM tcm.rollback_model(%s::bigint, %s::smallint)',
+                                (user['user_id'], DATA_ID)).fetchall()
+    except psycopg.Error as e:
+        raise db_error(e)
+    return _switch_result(rows, 'rollback', None)
