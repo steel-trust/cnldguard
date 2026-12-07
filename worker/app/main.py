@@ -31,6 +31,7 @@ from psycopg.types.json import Jsonb
 
 sys.path.insert(0, os.getenv("ML_PATH", "/srv/coldguard/ml"))
 import fs_v3  # noqa: E402  데이터팀 피처 코드 (원본 그대로)
+import drift  # noqa: E402
 from judge_v3 import DOMAINS, MODEL_KEY, SPEC, STAND_MAP, to_judgment_rows, wide_from_db  # noqa: E402
 
 log = logging.getLogger("worker")
@@ -40,6 +41,7 @@ DATA_ID = int(os.getenv("REPLAY_DATA_ID", "5"))
 REPLAY_START = int(os.getenv("REPLAY_START", "2000"))
 BATCH = int(os.getenv("WORKER_BATCH", "100"))          # 데이터팀 run 명령 기본값과 같게
 IDLE_SEC = float(os.getenv("WORKER_IDLE_SEC", "0.5"))
+DRIFT_WINDOW = int(os.getenv("DRIFT_WINDOW", "500"))   # 재생 구간에서 이만큼 쌓일 때마다 PSI 기록
 MODEL_ROOT = Path(os.getenv("MODEL_STORE", "/srv/coldguard/models")).resolve()
 LOCK_KEY = 7_2026_12_07
 FEATURE_SETS = {"fs_v3": fs_v3}                         # 피처가 바뀌면 새 모듈을 추가 (이전 것은 지우지 않음)
@@ -187,6 +189,31 @@ def feed(conn, upto: int) -> None:
         conn.execute("UPDATE tcm.replay_state SET fed_row = %s WHERE data_id = %s", (upto, DATA_ID))
 
 
+_drift_ref: dict | None = None
+
+
+def record_drift(conn, runs: list[dict], lo: int, hi: int) -> None:
+    """(lo, hi]에 창 끝이 있으면 그 창의 입력 드리프트(PSI)를 운영 모델 버전마다 기록한다."""
+    global _drift_ref
+    ends = [e for e in range(lo + 1, hi + 1) if e > REPLAY_START and (e - REPLAY_START) % DRIFT_WINDOW == 0]
+    if not ends:
+        return
+    if _drift_ref is None:                          # 학습 구간 원본값 (DB에서 언제든 다시 계산 가능)
+        _drift_ref = drift.reference(fetch_raw(conn, -1, REPLAY_START - 1))
+    versions = sorted({r["version_id"] for r in runs})
+    for e in ends:
+        scores = drift.psi(_drift_ref, fetch_raw(conn, e - DRIFT_WINDOW, e))
+        rows = [(v, DATA_ID, e - DRIFT_WINDOW + 1, e, col, val, val > drift.PSI_FLAG)
+                for v in versions for col, val in scores.items()]
+        with conn.cursor() as cur:
+            cur.executemany("""
+                INSERT INTO tcm.drift_check (version_id, data_id, from_row, to_row, feature, psi, flagged)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (version_id, data_id, from_row, to_row, feature, is_synthetic) DO NOTHING""", rows)
+        n = sum(v > drift.PSI_FLAG for v in scores.values())
+        log.info("드리프트 %d~%d행: PSI %.1f 넘는 입력 %d/%d개", e - DRIFT_WINDOW + 1, e, drift.PSI_FLAG, n, len(scores))
+
+
 def step(conn, cache: ModelCache) -> bool:
     """한 묶음 처리. 일을 했으면 True."""
     st = conn.execute("SELECT row_num FROM tcm.replay_state WHERE data_id = %s", (DATA_ID,)).fetchone()
@@ -222,6 +249,7 @@ def step(conn, cache: ModelCache) -> bool:
         n = insert_judgments(conn, rows, {r["domain"]: r["run_id"] for r in runs})
         save_baseline(conn, base, r["stats"], hi, r["events"])
         feed(conn, hi)
+        record_drift(conn, runs, last, hi)
     log.info("판정 %d~%d행: %d건 저장 (재생 %d)", last + 1, hi, n, target)
     return True
 

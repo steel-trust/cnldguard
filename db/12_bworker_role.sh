@@ -26,6 +26,8 @@ GRANT SELECT, INSERT ON tcm.alarm TO coldguard_worker;
 GRANT UPDATE (latest_judgment_id) ON tcm.alarm TO coldguard_worker;
 -- 쓰기: 경보를 만든 위치
 GRANT UPDATE (fed_row) ON tcm.replay_state TO coldguard_worker;
+-- 쓰기: 입력 드리프트(PSI) 기록 — 재학습 DAG가 읽는다
+GRANT SELECT, INSERT ON tcm.drift_check TO coldguard_worker;
 -- 쓰기: 기준선 상태
 GRANT SELECT, INSERT ON tcm.feature_baseline TO coldguard_worker;
 GRANT UPDATE (last_row, stats, is_current, updated_at) ON tcm.feature_baseline TO coldguard_worker;

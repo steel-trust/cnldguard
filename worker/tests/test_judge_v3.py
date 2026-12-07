@@ -99,3 +99,21 @@ def test_baseline_version_recorded():
     ml = _ml(feat, {k: ([0.1, 0.1], [0, 0]) for k in THR})
     rows = to_judgment_rows(feat, ml, THR)
     assert all(r["features"]["baseline_version"] == "b0" for r in rows)
+
+
+def test_psi_detects_shift_and_ignores_same():
+    import drift as D
+    rng = np.random.default_rng(0)
+    cols = ("force_1",)
+    ref_raw = pd.DataFrame({"force_1": rng.normal(0, 1, 2000)})
+    ref = D.reference(ref_raw, cols)
+    same = D.psi(ref, pd.DataFrame({"force_1": rng.normal(0, 1, 500)}))["force_1"]
+    moved = D.psi(ref, pd.DataFrame({"force_1": rng.normal(1.0, 1, 500)}))["force_1"]
+    assert same < 0.1 < D.PSI_FLAG < moved
+
+
+def test_psi_constant_column_flags_only_when_changed():
+    import drift as D
+    ref = D.reference(pd.DataFrame({"width": np.full(1000, 1200.0)}), ("width",))
+    assert D.psi(ref, pd.DataFrame({"width": np.full(100, 1200.0)}))["width"] < 0.01
+    assert D.psi(ref, pd.DataFrame({"width": np.full(100, 1000.0)}))["width"] > D.PSI_FLAG
