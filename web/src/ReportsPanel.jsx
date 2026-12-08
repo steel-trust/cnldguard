@@ -323,13 +323,18 @@ function DlButton({icon: Icon = Download, children, ...props}) {
   return <button type="button" className="mvp-report-dl" {...props}><Icon size={15} aria-hidden="true"/>{children}</button>;
 }
 
-export default function ReportsPanel({api, user, replay, labels}) {
+// domain·stand를 props로 받으면 화면 전체가 같이 쓰는 분야·스탠드 필터와 연동된다 (없으면 이 패널 혼자 관리)
+export default function ReportsPanel({api, user, replay, labels, domain: domainProp, onDomainChange, stand: standProp, onStandChange, onOpenAlarm}) {
   const L = labels;
-  const [domain, setDomain] = useState(() => {
+  const [domainLocal, setDomainLocal] = useState(() => {
     const ds = Array.isArray(user?.domains) ? user.domains : user?.domain ? [user.domain] : [];
     return ds.length === 1 ? ds[0] : 'all';
   });
-  const [stand, setStand] = useState('all');
+  const [standLocal, setStandLocal] = useState('all');
+  const domain = domainProp ?? domainLocal;
+  const setDomain = onDomainChange ?? setDomainLocal;
+  const stand = standProp ?? standLocal;
+  const setStand = onStandChange ?? setStandLocal;
   const [limit, setLimit] = useState(200);
   const [data, setData] = useState(null);
   const [progress, setProgress] = useState(null);
@@ -562,7 +567,7 @@ export default function ReportsPanel({api, user, replay, labels}) {
           </header>
           <p className="mvp-muted">경보마다 첫 조치까지·종결까지 걸린 시간, 마지막 조치, 오판·교체 요청 여부를 한 줄로 정리합니다. 엑셀에서 바로 열 수 있습니다.</p>
           <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>경보</th><th>분야</th><th>대상</th><th>상태</th><th>판정</th><th>점수</th><th>첫 조치까지</th><th>종결까지</th><th>마지막 조치</th></tr></thead>
-            <tbody>{rows.slice(0, 8).map(r => <tr key={r.alarm_id}><td>#{r.alarm_id}</td><td>{r.domain_label}</td><td>{r.target || '—'}</td><td>{r.status_label}</td><td>{r.decision_label || '—'}</td><td>{fmt(r.score, 3)}</td><td>{r.ack_min == null ? '—' : `${fmt(r.ack_min, 1)}분`}</td><td>{r.close_min == null ? '—' : `${fmt(r.close_min, 1)}분`}</td><td>{r.last_action || '—'}</td></tr>)}</tbody></table></div>
+            <tbody>{rows.slice(0, 8).map(r => <tr key={r.alarm_id}><td>{onOpenAlarm ? <button type="button" className="mvp-text-btn" title="경보 상세 열기" onClick={() => onOpenAlarm({alarm_id: r.alarm_id, domain: r.domain})}>#{r.alarm_id}</button> : `#${r.alarm_id}`}</td><td>{r.domain_label}</td><td>{r.target || '—'}</td><td>{r.status_label}</td><td>{r.decision_label || '—'}</td><td>{fmt(r.score, 3)}</td><td>{r.ack_min == null ? '—' : `${fmt(r.ack_min, 1)}분`}</td><td>{r.close_min == null ? '—' : `${fmt(r.close_min, 1)}분`}</td><td>{r.last_action || '—'}</td></tr>)}</tbody></table></div>
           {rows.length > 8 && <p className="mvp-muted">미리보기 8건 · 전체 {rows.length}건은 CSV로 내려받으세요.</p>}
         </article>
 

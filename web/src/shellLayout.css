@@ -211,3 +211,79 @@ html:has(.mvp-shell) { scrollbar-width: thin; scrollbar-color: #7cc4ff33 transpa
   .mvp-shell .mvp-sidebar { padding-left: 10px; padding-right: 10px; }
   .mvp-shell .mvp-sidebar > button { padding-left: 10px; padding-right: 10px; }
 }
+
+/* ---------- 5. 탭 간 연동 (바로가기·공유 필터) ---------- */
+/* 누르면 다른 화면으로 가는 KPI 카드 */
+.mvp-shell .mvp-kpis article.cg-kpi-link { cursor: pointer; position: relative; }
+.mvp-shell .mvp-kpis article.cg-kpi-link::after {
+  content: "→"; position: absolute; top: 12px; right: 14px;
+  font-size: 13px; color: var(--mvp-muted); opacity: 0; transform: translateX(-4px);
+  transition: opacity .18s var(--cg-ease), transform .18s var(--cg-ease);
+}
+.mvp-shell .mvp-kpis article.cg-kpi-link:is(:hover, :focus-visible) { border-color: #7cc4ff55; }
+.mvp-shell .mvp-kpis article.cg-kpi-link:is(:hover, :focus-visible)::after { opacity: 1; transform: none; color: var(--mvp-accent); }
+
+/* 표 안의 스탠드·롤 바로가기 칩 */
+.cg-target-links { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.mvp-shell .cg-link-chip {
+  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; cursor: pointer;
+  font: inherit; font-size: 11.5px; font-weight: 700; line-height: 1.5; white-space: nowrap;
+  color: var(--mvp-accent); background: #7cc4ff14; border: 1px solid #7cc4ff33;
+  transition: background-color .15s var(--cg-ease), border-color .15s var(--cg-ease);
+}
+.mvp-shell .cg-link-chip.roll { color: var(--cg-accent-2); background: #3fd2b512; border-color: #3fd2b533; }
+.mvp-shell .cg-link-chip:hover { background: #7cc4ff26; border-color: var(--mvp-accent); }
+.mvp-shell .cg-link-chip.roll:hover { background: #3fd2b524; border-color: var(--cg-accent-2); }
+.mvp-shell .cg-inline-link { padding: 0; font: inherit; font-weight: 700; }
+
+/* 경보 상세의 "관련 화면" 바로가기 줄 */
+.mvp-shell .cg-related {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin: 14px 0 4px; padding: 10px 12px; border-radius: 12px;
+  border: 1px solid var(--cg-glass-border); background: #7cc4ff08;
+}
+.cg-related-label { font-size: 10.5px; font-weight: 700; letter-spacing: .14em; color: var(--mvp-muted); margin-right: 4px; }
+.mvp-shell .cg-related button {
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  padding: 6px 10px; border-radius: 9px; font: inherit; font-size: 12px; font-weight: 600;
+  color: var(--mvp-text); background: var(--mvp-panel2); border: 1px solid var(--mvp-border);
+  transition: border-color .15s var(--cg-ease), color .15s var(--cg-ease);
+}
+.mvp-shell .cg-related button svg { color: var(--mvp-accent); flex: none; }
+.mvp-shell .cg-related button:hover { border-color: var(--mvp-accent); color: var(--mvp-accent); }
+
+/* 화면 위 "함께 적용된 필터" 줄 */
+.mvp-shell .cg-filter-context {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 12px;
+  padding: 8px 12px; border-radius: 12px; border: 1px dashed #7cc4ff40; background: #7cc4ff08; font-size: 12px;
+}
+.cg-filter-label { font-size: 10.5px; font-weight: 700; letter-spacing: .14em; color: var(--mvp-muted); margin-right: 2px; }
+.mvp-shell .cg-filter-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; border-radius: 999px;
+  background: var(--mvp-panel2); border: 1px solid var(--mvp-border); font-weight: 700; color: var(--mvp-text);
+}
+.cg-filter-chip small { font-weight: 600; color: var(--mvp-muted); font-size: 10.5px; }
+.mvp-shell .cg-filter-chip button {
+  display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border-radius: 50%; cursor: pointer;
+  border: 0; background: transparent; color: var(--mvp-muted);
+}
+.mvp-shell .cg-filter-chip button:hover { background: #ff6b6b22; color: var(--cg-bad); }
+.cg-filter-note { color: var(--mvp-muted); font-size: 11px; margin-left: auto; }
+
+/* 화면 아래 바로가기 묶음, 분야 카드 아래 안내 */
+.mvp-shell .cg-page-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 14px; }
+.mvp-shell .cg-domain-next {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: -4px 0 14px;
+  font-size: 12px; color: var(--mvp-muted);
+}
+
+/* 다른 화면에서 넘어와 강조된 작업롤 줄 */
+.mvp-shell .mvp-table tr.cg-row-focus td { background: #3fd2b51a; }
+.mvp-shell .mvp-table tr.cg-row-focus td:first-child { box-shadow: inset 3px 0 var(--cg-accent-2); }
+
+/* 사이드바 카드: 누르면 이동 */
+.cg-ss-card.is-link { cursor: pointer; transition: border-color .18s var(--cg-ease); }
+.cg-ss-card.is-link:hover { border-color: #7cc4ff55; }
+
+/* 시스템 알림 항목이 버튼이 되면서 기본 버튼 모양 제거 */
+.mvp-shell button.mvp-notif-item.sys { width: 100%; text-align: left; cursor: pointer; font: inherit; }

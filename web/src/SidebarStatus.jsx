@@ -28,7 +28,7 @@ function StatusRow({icon: Icon, label, value, tone}) {
   </li>;
 }
 
-export default function SidebarStatus({user, roleLabel, domainsText, health, lastApiError, lastApiSuccess, row, isPlaying, camLabel, camTone}) {
+export default function SidebarStatus({user, roleLabel, domainsText, health, lastApiError, lastApiSuccess, row, isPlaying, camLabel, camTone, onOpenStatus, onOpenAccount}) {
   const [since] = useState(() => Date.now());
   const [, tick] = useState(0);
   // 경과 시간·"n초 전" 표시만 갱신 (서버 호출 아님)
@@ -47,7 +47,7 @@ export default function SidebarStatus({user, roleLabel, domainsText, health, las
   const overallText = {ok: '모든 서비스 정상', down: '서버 연결 확인 필요', wait: '상태 확인 중'}[overall];
 
   return <div className="cg-side-status">
-    <section className="cg-ss-card cg-ss-user" aria-label="접속자" title={`${roleLabel} · ${domainsText} · ${fmtElapsed(Date.now() - since)}`}>
+    <section className={'cg-ss-card cg-ss-user'+(onOpenAccount?' is-link':'')} aria-label="접속자" onClick={onOpenAccount} onKeyDown={onOpenAccount?e=>{if(e.key==='Enter'){e.preventDefault();onOpenAccount();}}:undefined} tabIndex={onOpenAccount?0:undefined} role={onOpenAccount?'button':undefined} title={`${roleLabel} · ${domainsText} · ${fmtElapsed(Date.now() - since)}`}>
       <div className="cg-ss-me">
         <span className="cg-ss-avatar" aria-hidden="true">{initial}<i className="ok"/></span>
         <div>
@@ -58,7 +58,7 @@ export default function SidebarStatus({user, roleLabel, domainsText, health, las
       </div>
     </section>
 
-    <section className="cg-ss-card" aria-label="서버 상태" tabIndex={0}>
+    <section className={'cg-ss-card'+(onOpenStatus?' is-link':'')} aria-label="서버 상태 (누르면 데이터 품질 화면)" tabIndex={0} onClick={onOpenStatus} onKeyDown={onOpenStatus?e=>{if(e.key==='Enter'){e.preventDefault();onOpenStatus();}}:undefined} role={onOpenStatus?'button':undefined}>
       <header><span>서버 상태</span><em className={`st-${overall}`}><i className={overall}/>{overallText}</em></header>
       <ul>
         <StatusRow icon={Server} label="API" value={apiText} tone={apiState === 'ok' ? 'ok' : apiState === 'down' ? 'bad' : 'warn'}/>
