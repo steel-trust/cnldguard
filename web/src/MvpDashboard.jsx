@@ -1398,11 +1398,11 @@ export default function MvpDashboard() {
             <article><small>남은 코일 수 (RUL)</small><strong>{selectedStandSummary?.rul!=null?`${fmtNum(selectedStandSummary.rul)}코일`:'—'}</strong><span>{selectedStandSummary?.rul!=null?'롤숍 교체 계획 참고':'판정 결과에 RUL 값 없음'}</span></article>
           </div>
           {selectedStandSummary?.latestAlarm?<AlarmTable alarms={alarms.filter(a=>Number(a.stand)===Number(selectedStand.slice(1)))} onDetail={setSelectedAlarm} onRefresh={refresh} user={user} onOpenRoll={openRoll}/>:<p className="mvp-empty">현재 재생 위치까지 이 스탠드에 연결된 경보가 없습니다.</p>}
-          <div className="cg-page-links">
-            <button className="mvp-text-btn" onClick={()=>goTo('overview')}>← 통합 모니터링</button>
-            <button className="mvp-text-btn" onClick={()=>openStandAlarms(selectedStand.slice(1))}>{selectedStand} 경보 목록 →</button>
-            <button className="mvp-text-btn" onClick={()=>goTo('rolls',{stand:selectedStand.slice(1),roll:null})}>{selectedStand} 작업롤 현황 →</button>
-            <button className="mvp-text-btn" onClick={()=>goTo('reports',{stand:selectedStand.slice(1)})}>{selectedStand} 분석 산출물 →</button>
+          <div className="cg-action-row">
+            <button type="button" className="cg-btn" onClick={()=>goTo('overview')}><Activity size={16} aria-hidden="true"/>통합 모니터링</button>
+            <button type="button" className="cg-btn" onClick={()=>goTo('rolls',{stand:selectedStand.slice(1),roll:null})}><Database size={16} aria-hidden="true"/>{selectedStand} 작업롤 현황</button>
+            <button type="button" className="cg-btn" onClick={()=>goTo('reports',{stand:selectedStand.slice(1)})}><BarChart3 size={16} aria-hidden="true"/>{selectedStand} 분석 산출물</button>
+            <button type="button" className="cg-btn primary" onClick={()=>openStandAlarms(selectedStand.slice(1))}><AlertTriangle size={16} aria-hidden="true"/>{selectedStand} 경보 목록</button>
           </div>
         </section>}
 
