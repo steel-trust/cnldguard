@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Activity, AlertTriangle, BarChart3, Bell, ClipboardList, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, KeyRound, LogOut, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
+import {Activity, AlertTriangle, ArrowRight, BarChart3, Bell, ClipboardList, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
 import { useAlarmSound } from './useAlarmSound.js';
 import ReportsPanel from './ReportsPanel.jsx';
 import {AccountsPanel, ApprovalHistory, DemoScenarios, HandoverPanel, LifecycleTimeline, MethodCompare, SettingsPanel} from './ExtraPanels.jsx';
@@ -493,8 +493,8 @@ function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded
       <div className="mvp-camera-badges">
         {simBadge}
         {badge}
-        <button type="button" className="mvp-text-btn" onClick={()=>setReloadTick(t=>t+1)}>영상 재연결</button>
-        {onOpenFull&&<button type="button" className="mvp-text-btn" onClick={onOpenFull}>확대 보기 →</button>}
+        <button type="button" className="cg-btn sm icon" onClick={()=>setReloadTick(t=>t+1)} aria-label="영상 재연결" title="영상 재연결"><RefreshCw size={15} aria-hidden="true"/></button>
+        {onOpenFull&&<button type="button" className="cg-btn sm icon" onClick={onOpenFull} aria-label="카메라 화면 크게 보기" title="크게 보기"><Maximize2 size={15} aria-hidden="true"/></button>}
       </div>
     </div>
     {body}
@@ -509,8 +509,8 @@ function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded
       <div className="mvp-camera-badges">
         {simBadge}
         {badge}
-        <button type="button" className="mvp-text-btn" onClick={()=>setReloadTick(t=>t+1)}>영상 재연결</button>
-        {compact&&onOpenFull&&<button type="button" className="mvp-text-btn" onClick={onOpenFull}>확대 보기 →</button>}
+        <button type="button" className="cg-btn sm" onClick={()=>setReloadTick(t=>t+1)}><RefreshCw size={14} aria-hidden="true"/>영상 재연결</button>
+        {compact&&onOpenFull&&<button type="button" className="cg-btn sm" onClick={onOpenFull}><Maximize2 size={14} aria-hidden="true"/>확대 보기</button>}
       </div>
     </div>
 
@@ -1435,7 +1435,7 @@ export default function MvpDashboard() {
             onCommand={(command,extra)=>{if(command==='speed')setSpeed(extra.value);replayCommand(command,extra);}}
           />
           <section className="mvp-panel">
-            <div className="mvp-panel-head"><div><span className="mvp-eyebrow">LATEST ALARMS</span><h2>최근 경보</h2></div><button className="mvp-text-btn" onClick={()=>goTo('alarms',{stand:'all',roll:null})}>전체 경보 보기 →</button></div>
+            <div className="mvp-panel-head"><div><span className="mvp-eyebrow">LATEST ALARMS</span><h2>최근 경보</h2></div><button type="button" className="cg-btn sm" onClick={()=>goTo('alarms',{stand:'all',roll:null})}><AlertTriangle size={14} aria-hidden="true"/>전체 경보 보기<ArrowRight size={14} aria-hidden="true"/></button></div>
             <AlarmTable alarms={alarms.slice(0,8)} onDetail={setSelectedAlarm} compact onOpenStand={openStand} onOpenRoll={openRoll}/>
           </section>
         </>}
@@ -1577,7 +1577,7 @@ function EquipmentMonitorPanel({view,onViewChange,showCamera,camMeta,scene,camer
       {showCam&&<div className="mvp-equip-camera">{camera}</div>}
     </div>
     <div className="mvp-stand-strip">{stands.map(stand=><button type="button" key={stand.id} className={selectedStand===stand.id?'active':''} aria-pressed={selectedStand===stand.id} onClick={()=>onSelectStand(stand.id)}><b>{stand.id}</b><span>{stand.alarmCount?`경보 ${stand.alarmCount}건`:'경보 데이터 없음'}{stand.rul!=null?` · RUL ${stand.rul}코일`:''}</span></button>)}</div>
-    <div className="mvp-equipment-actions"><button type="button" className="mvp-text-btn" onClick={onOpenStand}>선택 스탠드 상세 보기 →</button></div>
+    <div className="mvp-equipment-actions"><button type="button" className="cg-btn sm" onClick={onOpenStand}><Wrench size={14} aria-hidden="true"/>{selectedStand} 스탠드 상세 보기<ArrowRight size={14} aria-hidden="true"/></button></div>
   </section>;
 }
 
