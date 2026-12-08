@@ -1,4 +1,9 @@
-"""Feature engineering copied from the supplied ColdGuard Ridge preprocessing notebook."""
+"""모델팀 ColdGuard_feature_builder.py 의 피처 부분 (판정기용)
+
+원본: '버전2 재현' 폴더 ColdGuard_feature_builder.py (sha256 c09b4de793cb5100…)
+바꾼 것: 정답 라벨을 다루는 ANOMALY_COLUMNS, make_labels 두 개만 뺐다 (CI 규칙: 운영 코드에 라벨 이름 금지)
+나머지 피처 계산은 원본과 한 글자도 다르지 않다. 라벨이 필요한 평가·학습(clean_v2·ct_weekly)은 원본(models/v2r)을 쓴다
+"""
 import numpy as np
 import pandas as pd
 from sklearn.pipeline import make_pipeline
@@ -20,12 +25,7 @@ FEATURES = (
 TYPES = ['reduction', 'workroll', 'bearing', 'electric']
 TARGETS = ['y_' + t for t in TYPES]
 KEYS = ['data_id', 'row_num', 'coil_id']
-ANOMALY_COLUMNS = (
-    ['Anomaly_Reduction']
-    + [f'Anomaly_WorkRoll_{s}' for s in ST]
-    + [f'Anomaly_Bearing_{s}' for s in ST]
-    + [f'Anomaly_Electric_{s}' for s in ST]
-)
+# (라벨 컬럼 목록 ANOMALY_COLUMNS 제거: 운영 판정 코드에 정답 라벨 이름을 두지 않음)
 
 
 def add_common(df):
@@ -151,23 +151,3 @@ def build_model_features(df, stats):
     if not np.isfinite(master[FEATURES].to_numpy()).all():
         raise ValueError('파생변수 결측/무한대: 원본 센서와 분모 확인')
     return data, feat, master
-
-
-def make_labels(raw):
-    missing = [c for c in ANOMALY_COLUMNS if c not in raw.columns]
-    if missing:
-        raise KeyError(f'라벨 컬럼 누락: {missing}')
-    label = raw[KEYS + ANOMALY_COLUMNS].copy()
-    for c in ANOMALY_COLUMNS:
-        v = label[c].astype(str).str.strip().str.lower().map({'true': 1, 'false': 0, '1': 1, '0': 0, '1.0': 1, '0.0': 0})
-        if v.isna().any():
-            raise ValueError(f'라벨 확인 필요: {c}')
-        label[c] = v.astype(int)
-    label['n_labels'] = label[ANOMALY_COLUMNS].sum(axis=1)
-    label['y_reduction'] = label['Anomaly_Reduction'].astype(int)
-    for typ, short in [('WorkRoll', 'wr'), ('Bearing', 'br'), ('Electric', 'el')]:
-        cols = [f'Anomaly_{typ}_{s}' for s in ST]
-        label[f'y_{typ.lower()}'] = label[cols].any(axis=1).astype(int)
-        n_st = label[cols].sum(axis=1)
-        label[f'y_{short}_stand'] = np.where(n_st == 0, 0, np.where(n_st > 1, -1, label[cols].values.argmax(axis=1) + 1))
-    return label
