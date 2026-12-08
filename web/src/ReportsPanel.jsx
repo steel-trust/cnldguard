@@ -1,4 +1,4 @@
-// 분석 산출물 탭: 기존 API(경보 목록 · 경보 상세 · 판정 상세)만으로 만드는 4가지 산출물
+// 분석 리포트 탭: 기존 API(경보 목록 · 경보 상세 · 판정 상세)만으로 만드는 4가지 산출물
 //  1) 분야·스탠드별 요약 지표   2) 경보·조치 이력 보고서
 //  3) 경보별 판정 점수 추세 + 추세선   4) 하중-토크 산점도 (분야 구분 + 회귀선)
 // 내려받기: CSV(엑셀용 UTF-8 BOM) · PNG(차트) · 인쇄/PDF(브라우저 인쇄 창)
@@ -236,7 +236,30 @@ function Axes({xTicks, yTicks, X, Y, xTitle, yTitle}) {
     <line x1={CH.l} x2={CH.w - CH.r} y1={CH.h - CH.b} y2={CH.h - CH.b} stroke="currentColor" strokeOpacity=".55"/>
     <line x1={CH.l} x2={CH.l} y1={CH.t} y2={CH.h - CH.b} stroke="currentColor" strokeOpacity=".55"/>
     <text x={(CH.l + CH.w - CH.r) / 2} y={CH.h - 12} textAnchor="middle" fontSize="15.5" fontWeight="700">{xTitle}</text>
-    <text transform={`translate(20 ${(CH.t + CH.h - CH.b) / 2}) rotate(-90)`} textAnchor="middle" fontSize="15.5" fontWeight="700">{yTitle}</text>
+    <VerticalTitle x={22} cy={(CH.t + CH.h - CH.b) / 2} text={yTitle} size={15.5}/>
+  </g>;
+}
+
+// 세로축 제목: 위에서 아래로 읽히게 세로쓰기. 한글은 글자를 바로 세워 한 글자씩 쌓고,
+// 영문·숫자·괄호 묶음은 시계 방향으로 90° 돌려 이어 쓴다 (CSS writing-mode: vertical-rl과 같은 방식).
+// PNG 내보내기에도 그대로 나오도록 SVG 요소만 사용한다.
+function VerticalTitle({x, cy, text, size}) {
+  const parts = [];
+  for (const m of String(text || '').matchAll(/[\u3131-\uD7A3]|\s+|[^\u3131-\uD7A3\s]+/g)) {
+    const t = m[0];
+    if (/^\s+$/.test(t)) parts.push({kind: 'gap', len: size * 0.45});
+    else if (/[\u3131-\uD7A3]/.test(t)) parts.push({kind: 'ko', t, len: size * 1.08});
+    else parts.push({kind: 'latin', t, len: t.length * size * 0.56 + size * 0.15});
+  }
+  const total = parts.reduce((a, p) => a + p.len, 0);
+  let y = cy - total / 2;
+  return <g fontSize={size} fontWeight="700" aria-label={text}>
+    {parts.map((p, i) => {
+      const top = y; y += p.len;
+      if (p.kind === 'ko') return <text key={i} x={x} y={top + p.len / 2} textAnchor="middle" dominantBaseline="central">{p.t}</text>;
+      if (p.kind === 'latin') return <text key={i} transform={`translate(${x} ${top + p.len / 2}) rotate(90)`} textAnchor="middle" dominantBaseline="central">{p.t}</text>;
+      return null;
+    })}
   </g>;
 }
 function scaleFor(values, pad = 0.06) {
@@ -496,7 +519,7 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
 
   return <section className="mvp-panel mvp-reports">
     <div className="mvp-panel-head">
-      <div><span className="mvp-eyebrow">ANALYSIS · REPORTS</span><h2>분석 산출물</h2></div>
+      <div><span className="mvp-eyebrow">ANALYSIS · REPORTS</span><h2>분석 리포트</h2></div>
       {data && <div className="mvp-report-head-actions">
         <span className="mvp-muted">{data.loadedAt.toLocaleTimeString('ko-KR')} 기준</span>
         <DlButton icon={Printer} onClick={printReport} disabled={busy}>보고서 인쇄 · PDF</DlButton>
@@ -525,7 +548,7 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
 
     {!data && !busy && <div className="mvp-report-empty">
       <b>분야 · 스탠드 · 범위를 고른 뒤 '데이터 불러오기'를 누르세요.</b>
-      <p>경보 목록과 각 경보의 조치 이력 · 점수 추이 · 판정 근거를 모아 아래 4가지 산출물을 만듭니다. 경보 200건 기준 수십 초가 걸릴 수 있습니다.</p>
+      <p>경보 목록과 각 경보의 조치 이력 · 점수 추이 · 판정 근거를 모아 아래 4가지 리포트를 만듭니다. 경보 200건 기준 수십 초가 걸릴 수 있습니다.</p>
       <ul><li>분야·스탠드별 요약 지표 (표 · 막대 차트)</li><li>경보·조치 이력 보고서 (엑셀용 CSV)</li><li>경보별 판정 점수 추세 + 추세선</li><li>하중-토크 산점도 (분야 구분 + 회귀선)</li></ul>
     </div>}
 

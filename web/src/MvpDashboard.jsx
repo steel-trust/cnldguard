@@ -651,7 +651,7 @@ function AlarmRelatedLinks({alarm,rowNum,onNavigate}) {
     {stand!=null&&<button type="button" onClick={()=>onNavigate('stand',{stand})}><Wrench size={14} aria-hidden="true"/>S{stand} 스탠드 상세</button>}
     {rollId!=null&&<button type="button" onClick={()=>onNavigate('roll',{roll:rollId,stand})}><Database size={14} aria-hidden="true"/>작업롤 {rollId} 현황</button>}
     {domain&&<button type="button" onClick={()=>onNavigate('alarms',{domain,stand})}><AlertTriangle size={14} aria-hidden="true"/>같은 {DOMAIN_LABEL[domain]||domain}{stand!=null?` · S${stand}`:''} 경보 목록</button>}
-    {domain&&<button type="button" onClick={()=>onNavigate('reports',{domain,stand})}><BarChart3 size={14} aria-hidden="true"/>분석 산출물에서 보기</button>}
+    {domain&&<button type="button" onClick={()=>onNavigate('reports',{domain,stand})}><BarChart3 size={14} aria-hidden="true"/>분석 리포트에서 보기</button>}
     {rowNum!=null&&<button type="button" onClick={()=>onNavigate('replay',{row:rowNum})} title="재생 패널의 이동 칸에 이 Row를 넣어 둡니다. 실제 이동은 재생 패널에서 직접 누르세요."><CirclePlay size={14} aria-hidden="true"/>Row {fmtNum(rowNum)} 재생 위치로</button>}
   </nav>;
 }
@@ -791,7 +791,7 @@ export default function MvpDashboard() {
   const [approvals,setApprovals]=useState([]);
   const [filterStatus,setFilterStatus]=useState('all');
   const [filterDomain,setFilterDomain]=useState('all');
-  // 화면 전체가 같이 쓰는 스탠드('all' | '1'~'5')·작업롤 필터. 경보·작업롤·분석 산출물 탭에 함께 적용된다.
+  // 화면 전체가 같이 쓰는 스탠드('all' | '1'~'5')·작업롤 필터. 경보·작업롤·분석 리포트 탭에 함께 적용된다.
   const [filterStand,setFilterStand]=useState('all');
   const [rollFocus,setRollFocus]=useState(null);
   const [search,setSearch]=useState('');
@@ -1147,7 +1147,7 @@ export default function MvpDashboard() {
   const state=replay?.state||'—';
   const isPlaying=['playing','running','play'].includes(String(state).toLowerCase());
   const camMeta=CAMERA_STATE_META[normalizeCameraState(cameraStatus)]||CAMERA_STATE_META.no_signal;
-  const title=tab==='overview'?'통합 모니터링':tab==='alarms'?'경보 및 조치 이력':tab==='approvals'?'교체 요청 승인':tab==='quality'?'데이터 품질 모니터링':tab==='rolls'?'작업롤 참조 현황':tab==='camera'?'설비 카메라 실시간 보기':tab==='reports'?'분석 산출물':tab==='handover'?'근무 교대 인수인계':tab==='settings'?'알림 설정':tab==='accounts'?'계정 관리':'스탠드별 상세';
+  const title=tab==='overview'?'통합 모니터링':tab==='alarms'?'경보 및 조치 이력':tab==='approvals'?'교체 요청 승인':tab==='quality'?'데이터 품질 모니터링':tab==='rolls'?'작업롤 참조 현황':tab==='camera'?'설비 카메라 실시간 보기':tab==='reports'?'분석 리포트':tab==='handover'?'근무 교대 인수인계':tab==='settings'?'알림 설정':tab==='accounts'?'계정 관리':'스탠드별 상세';
 
   const standSummaries=Array.from({length:5},(_,i)=>{
     const id=`S${i+1}`;
@@ -1290,7 +1290,7 @@ export default function MvpDashboard() {
         <button type="button" className={tab==='rolls'?'active':''} onClick={()=>setTab('rolls')}><Database/>작업롤 참조 현황</button>
         <button type="button" className={tab==='alarms'?'active':''} onClick={()=>setTab('alarms')}><AlertTriangle/>경보 및 조치 이력 {pendingAlarmCount > 0 && <em title="조치 완료가 아닌 경보">{pendingAlarmCount}</em>}</button>
         <div className="mvp-side-label">ANALYSIS</div>
-        <button type="button" className={tab==='reports'?'active':''} onClick={()=>setTab('reports')}><BarChart3/>분석 산출물</button>
+        <button type="button" className={tab==='reports'?'active':''} onClick={()=>setTab('reports')}><BarChart3/>분석 리포트</button>
         <div className="mvp-side-label">WORKFLOW</div>
         <button type="button" className={tab==='handover'?'active':''} onClick={()=>setTab('handover')}><ClipboardList/>근무 인수인계</button>
         {canApprove(user)&&<button type="button" className={tab==='approvals'?'active':''} onClick={()=>setTab('approvals')}><ShieldCheck/>교체 요청 승인 <em>{approvals.length}</em></button>}
@@ -1345,7 +1345,7 @@ export default function MvpDashboard() {
           {filterDomain!=='all'&&<div className="cg-domain-next">
             <span>{DOMAIN_LABEL[filterDomain]||filterDomain} 분야로 거르는 중</span>
             <button type="button" className="mvp-text-btn" onClick={()=>goTo('alarms')}>이 분야 경보 목록 →</button>
-            <button type="button" className="mvp-text-btn" onClick={()=>goTo('reports')}>이 분야 분석 산출물 →</button>
+            <button type="button" className="mvp-text-btn" onClick={()=>goTo('reports')}>이 분야 분석 리포트 →</button>
           </div>}
 
           <EquipmentMonitorPanel
@@ -1379,7 +1379,7 @@ export default function MvpDashboard() {
 
         {tab==='camera'&&canViewCamera(user)&&<EquipmentCameraPanel cameraStatus={cameraStatus}/>}
         {tab==='reports'&&<>
-          <FilterContext domain={filterDomain} stand={filterStand} onClearDomain={()=>setFilterDomain('all')} onClearStand={()=>setFilterStand('all')} note="분석 산출물은 '데이터 불러오기'를 눌러야 바뀐 필터로 다시 집계됩니다."/>
+          <FilterContext domain={filterDomain} stand={filterStand} onClearDomain={()=>setFilterDomain('all')} onClearStand={()=>setFilterStand('all')} note="분석 리포트은 '데이터 불러오기'를 눌러야 바뀐 필터로 다시 집계됩니다."/>
           <ReportsPanel api={api} user={user} replay={replay} labels={REPORT_LABELS}
             domain={filterDomain} onDomainChange={d=>{if(d==='all'||selectableDomains.includes(d))setFilterDomain(d);}}
             stand={filterStand} onStandChange={setFilterStand}
@@ -1401,7 +1401,7 @@ export default function MvpDashboard() {
           <div className="cg-action-row">
             <button type="button" className="cg-btn" onClick={()=>goTo('overview')}><Activity size={16} aria-hidden="true"/>통합 모니터링</button>
             <button type="button" className="cg-btn" onClick={()=>goTo('rolls',{stand:selectedStand.slice(1),roll:null})}><Database size={16} aria-hidden="true"/>{selectedStand} 작업롤 현황</button>
-            <button type="button" className="cg-btn" onClick={()=>goTo('reports',{stand:selectedStand.slice(1)})}><BarChart3 size={16} aria-hidden="true"/>{selectedStand} 분석 산출물</button>
+            <button type="button" className="cg-btn" onClick={()=>goTo('reports',{stand:selectedStand.slice(1)})}><BarChart3 size={16} aria-hidden="true"/>{selectedStand} 분석 리포트</button>
             <button type="button" className="cg-btn primary" onClick={()=>openStandAlarms(selectedStand.slice(1))}><AlertTriangle size={16} aria-hidden="true"/>{selectedStand} 경보 목록</button>
           </div>
         </section>}
