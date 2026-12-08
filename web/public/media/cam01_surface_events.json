@@ -1,0 +1,139 @@
+{
+ "source": "CR7-DET (cold-rolled strip surface defects, YOLO labels)",
+ "seconds": 60,
+ "fps": 20,
+ "loop": true,
+ "scan_line_y": 417,
+ "size": [
+  1280,
+  720
+ ],
+ "seed": 20261208,
+ "note": "상자는 CR7-DET 라벨을 그린 것 (모델 판정 아님)",
+ "classes": [
+  {
+   "id": 0,
+   "en": "inclusion",
+   "ko": "개재물",
+   "color": "#ff6384"
+  },
+  {
+   "id": 1,
+   "en": "dents",
+   "ko": "덴트(눌림)",
+   "color": "#ff9f40"
+  },
+  {
+   "id": 2,
+   "en": "oil spots",
+   "ko": "기름 얼룩",
+   "color": "#ffcd56"
+  },
+  {
+   "id": 3,
+   "en": "pits",
+   "ko": "피트(패임)",
+   "color": "#4bc0c0"
+  },
+  {
+   "id": 4,
+   "en": "punching",
+   "ko": "펀칭(구멍)",
+   "color": "#36a2eb"
+  },
+  {
+   "id": 5,
+   "en": "linear",
+   "ko": "선형 긁힘",
+   "color": "#9966ff"
+  },
+  {
+   "id": 6,
+   "en": "macular",
+   "ko": "반점 얼룩",
+   "color": "#c9cbcf"
+  }
+ ],
+ "events": [
+  {
+   "t": 4.86,
+   "cls": 3,
+   "cls_en": "pits",
+   "cls_ko": "피트(패임)",
+   "boxes": 3,
+   "source": "pits411.jpg"
+  },
+  {
+   "t": 9.34,
+   "cls": 1,
+   "cls_en": "dents",
+   "cls_ko": "덴트(눌림)",
+   "boxes": 2,
+   "source": "dents125.jpg"
+  },
+  {
+   "t": 19.19,
+   "cls": 0,
+   "cls_en": "inclusion",
+   "cls_ko": "개재물",
+   "boxes": 1,
+   "source": "inclusions151.jpg"
+  },
+  {
+   "t": 21.28,
+   "cls": 4,
+   "cls_en": "punching",
+   "cls_ko": "펀칭(구멍)",
+   "boxes": 1,
+   "source": "punching392.jpg"
+  },
+  {
+   "t": 25.5,
+   "cls": 6,
+   "cls_en": "macular",
+   "cls_ko": "반점 얼룩",
+   "boxes": 1,
+   "source": "macular166.jpg"
+  },
+  {
+   "t": 32.61,
+   "cls": 5,
+   "cls_en": "linear",
+   "cls_ko": "선형 긁힘",
+   "boxes": 2,
+   "source": "linear402.jpg"
+  },
+  {
+   "t": 35.26,
+   "cls": 2,
+   "cls_en": "oil spots",
+   "cls_ko": "기름 얼룩",
+   "boxes": 3,
+   "source": "oil spots557.jpg"
+  },
+  {
+   "t": 46.51,
+   "cls": 3,
+   "cls_en": "pits",
+   "cls_ko": "피트(패임)",
+   "boxes": 5,
+   "source": "pits90.jpg"
+  },
+  {
+   "t": 51.44,
+   "cls": 1,
+   "cls_en": "dents",
+   "cls_ko": "덴트(눌림)",
+   "boxes": 2,
+   "source": "dents160.jpg"
+  },
+  {
+   "t": 55.79,
+   "cls": 0,
+   "cls_en": "inclusion",
+   "cls_ko": "개재물",
+   "boxes": 3,
+   "source": "inclusions465.jpg"
+  }
+ ]
+}

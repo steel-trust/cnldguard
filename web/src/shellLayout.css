@@ -353,3 +353,31 @@ html:has(.mvp-shell) { scrollbar-width: thin; scrollbar-color: #7cc4ff33 transpa
 
 /* 작은 버튼 (분야 필터 안내 줄 등) */
 .mvp-shell .cg-btn.sm { height: 34px; padding: 0 12px; border-radius: 10px; font-size: 12.5px; gap: 6px; }
+
+/* ---------- 8. 표면검사 시뮬레이션 카메라 ---------- */
+.mvp-shell .cg-sim-badge {
+  display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px;
+  font-size: 11px; font-weight: 700; letter-spacing: .02em;
+  color: var(--cg-gold); background: #e8b65a1a; border: 1px solid #e8b65a44;
+}
+.mvp-shell .cg-cam-paused {
+  position: absolute; left: 50%; bottom: 14%; transform: translateX(-50%);
+  display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 12px;
+  font-size: 13px; font-weight: 700; color: var(--cg-gold);
+  background: rgba(8, 14, 22, .82); border: 1px solid #e8b65a66; white-space: nowrap; pointer-events: none;
+}
+.mvp-shell .cg-cam-count { font-style: normal; float: right; color: var(--mvp-muted); font-weight: 600; }
+.mvp-shell .cg-cam-events { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 4px; }
+.mvp-shell .cg-cam-events li {
+  display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: 8px;
+  padding: 5px 8px; border-radius: 8px; font-size: 12.5px; background: #ffffff05; border: 1px solid transparent;
+}
+.mvp-shell .cg-cam-events li i { width: 10px; height: 10px; border-radius: 3px; }
+.mvp-shell .cg-cam-events li b { font-size: 12.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvp-shell .cg-cam-events li span { font-variant-numeric: tabular-nums; }
+.mvp-shell .cg-cam-events li.fresh { border-color: #7cc4ff55; background: #7cc4ff12; animation: cg-fade-in .25s var(--cg-ease); }
+/* 시뮬레이션 영상은 화면 안 글자가 작아 영상 칸을 넓게 */
+.mvp-shell .mvp-camera-panel .mvp-camera-body.cg-cam-sim { grid-template-columns: minmax(0, 2.3fr) minmax(240px, 1fr); }
+.mvp-shell .mvp-camera-body.cg-cam-sim .mvp-camera-viewport { aspect-ratio: 16 / 9; min-height: 0; }
+.mvp-shell .mvp-camera-body.cg-cam-sim .mvp-camera-viewport video { height: 100%; max-height: none; object-fit: contain; background: #0e141c; }
+@media (max-width: 1100px) { .mvp-shell .mvp-camera-panel .mvp-camera-body.cg-cam-sim { grid-template-columns: 1fr; } }
