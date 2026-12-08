@@ -1425,10 +1425,10 @@ export default function MvpDashboard() {
               <div><span>응답 수신 방식</span><b>3초 간격 자동 조회</b></div>
             </div>
           </div>
-          <div className="mvp-equipment-actions cg-page-links">
-            {canViewCamera(user)&&<button type="button" className="mvp-text-btn" onClick={()=>goTo('camera')}>설비 카메라 →</button>}
-            <button type="button" className="mvp-text-btn" onClick={()=>{goTo('overview');setTimeout(()=>document.getElementById('mvp-replay-panel')?.scrollIntoView({behavior:'smooth',block:'center'}),120);}}>재생 패널 →</button>
-            <button type="button" className="mvp-small-primary" onClick={()=>refresh()}>지금 다시 확인</button>
+          <div className="cg-action-row">
+            {canViewCamera(user)&&<button type="button" className="cg-btn" onClick={()=>goTo('camera')}><Camera size={16} aria-hidden="true"/>설비 카메라</button>}
+            <button type="button" className="cg-btn" onClick={()=>{goTo('overview');setTimeout(()=>document.getElementById('mvp-replay-panel')?.scrollIntoView({behavior:'smooth',block:'center'}),120);}}><CirclePlay size={16} aria-hidden="true"/>재생 패널</button>
+            <button type="button" className="cg-btn primary" onClick={()=>refresh()}><RefreshCw size={16} aria-hidden="true"/>지금 다시 확인</button>
           </div>
         </section>}
 

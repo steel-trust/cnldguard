@@ -320,3 +320,26 @@ html:has(.mvp-shell) { scrollbar-width: thin; scrollbar-color: #7cc4ff33 transpa
   color: var(--mvp-accent); background: #7cc4ff1a; border: 1px solid #7cc4ff33;
 }
 .mvp-shell .cg-drawer-links button:hover { border-color: var(--mvp-accent); color: var(--mvp-accent); }
+
+/* ---------- 7. 화면 하단 버튼 묶음 (같은 높이·모서리·아이콘, 주 버튼 1개) ---------- */
+.mvp-shell .cg-action-row {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px;
+  margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--cg-hairline);
+}
+.mvp-shell .cg-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 42px; padding: 0 16px; border-radius: 12px; cursor: pointer; white-space: nowrap;
+  font: inherit; font-size: 13.5px; font-weight: 700;
+  color: var(--mvp-text); background: var(--mvp-panel2); border: 1px solid var(--mvp-border);
+  transition: border-color .15s var(--cg-ease), color .15s var(--cg-ease), box-shadow .15s var(--cg-ease);
+}
+.mvp-shell .cg-btn svg { flex: none; color: var(--mvp-accent); }
+.mvp-shell .cg-btn:hover { border-color: var(--mvp-accent); color: var(--mvp-accent); }
+.mvp-shell .cg-btn.primary {
+  color: #fff; border-color: #3c9be6; background: linear-gradient(180deg, #2f86d6, #1d67b0);
+  box-shadow: inset 0 1px 0 #ffffff26, 0 8px 18px -12px #2f86d6;
+}
+.mvp-shell .cg-btn.primary svg { color: #fff; }
+.mvp-shell .cg-btn.primary:hover { color: #fff; border-color: #bfe3ff; box-shadow: inset 0 1px 0 #ffffff2e, 0 0 0 3px #7cc4ff33; }
+:root[data-theme="light"] .mvp-shell .cg-btn.primary { background: linear-gradient(180deg, #1a6fb4, #0f5c97); border-color: #0f5c97; }
+@media (max-width: 560px) { .mvp-shell .cg-action-row > .cg-btn { flex: 1 1 auto; } }
