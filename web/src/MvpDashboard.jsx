@@ -744,10 +744,18 @@ function StandSidePanel({stand,alarms,user,connected,onClose,onOpenAlarm,onOpenS
           </ul>}
         </section>
       </div>
-      <footer>
-        <button type="button" className="mvp-small-primary" disabled={!latest} onClick={()=>latest&&onOpenAlarm(latest)}>최근 경보 상세 열기</button>
-        {onOpenAlarms&&<button type="button" className="mvp-text-btn" onClick={onOpenAlarms}>이 스탠드 경보 목록 →</button>}
-        <button type="button" className="mvp-text-btn" onClick={onOpenStandPage}>스탠드 상세 페이지 →</button>
+      <footer className="cg-drawer-foot">
+        {latest&&<button type="button" className="cg-drawer-primary" onClick={()=>onOpenAlarm(latest)}>
+          <AlertTriangle size={16} aria-hidden="true"/><span>최근 경보 상세 열기</span><small>#{latest.alarm_id}</small>
+        </button>}
+        <div className="cg-drawer-links">
+          {onOpenAlarms&&<button type="button" onClick={onOpenAlarms} title={`${stand.id} 경보만 경보 목록에서 보기`}>
+            <ClipboardList size={15} aria-hidden="true"/><span>경보 목록</span>{alarms.length>0&&<em>{alarms.length}</em>}
+          </button>}
+          <button type="button" onClick={onOpenStandPage} title={`${stand.id} 스탠드 상세 화면으로`}>
+            <Wrench size={15} aria-hidden="true"/><span>스탠드 상세</span>
+          </button>
+        </div>
       </footer>
     </aside>
   </>;

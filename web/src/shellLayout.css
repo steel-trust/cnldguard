@@ -287,3 +287,36 @@ html:has(.mvp-shell) { scrollbar-width: thin; scrollbar-color: #7cc4ff33 transpa
 
 /* 시스템 알림 항목이 버튼이 되면서 기본 버튼 모양 제거 */
 .mvp-shell button.mvp-notif-item.sys { width: 100%; text-align: left; cursor: pointer; font: inherit; }
+
+/* ---------- 6. 스탠드 상세 패널(3D 클릭) 하단 버튼 ---------- */
+/* 본문 카드와 같은 모서리·테두리·높이로 맞추고, 주 버튼 1개 + 같은 모양 보조 버튼 2개로 정리 */
+.mvp-shell .mvp-stand-drawer > footer.cg-drawer-foot {
+  display: grid; gap: 8px; justify-content: stretch;
+  padding: 14px 22px 18px 26px;
+}
+.mvp-shell .cg-drawer-foot button {
+  display: flex; align-items: center; gap: 8px; min-width: 0; height: 44px; padding: 0 14px;
+  border-radius: 12px; font: inherit; font-size: 13.5px; font-weight: 700; cursor: pointer; white-space: nowrap;
+  transition: border-color .15s var(--cg-ease), background-color .15s var(--cg-ease), color .15s var(--cg-ease), box-shadow .15s var(--cg-ease);
+}
+.mvp-shell .cg-drawer-foot button svg { flex: none; }
+.mvp-shell .cg-drawer-foot button span { overflow: hidden; text-overflow: ellipsis; }
+.mvp-shell .cg-drawer-primary {
+  justify-content: center; color: #fff;
+  border: 1px solid #3c9be6; background: linear-gradient(180deg, #2f86d6, #1d67b0);
+  box-shadow: inset 0 1px 0 #ffffff26, 0 8px 18px -12px #2f86d6;
+}
+.mvp-shell .cg-drawer-primary small { font-size: 12px; font-weight: 600; opacity: .75; }
+.mvp-shell .cg-drawer-primary:hover { border-color: #bfe3ff; box-shadow: inset 0 1px 0 #ffffff2e, 0 0 0 3px #7cc4ff33; }
+:root[data-theme="light"] .mvp-shell .cg-drawer-primary { background: linear-gradient(180deg, #1a6fb4, #0f5c97); border-color: #0f5c97; }
+.mvp-shell .cg-drawer-links { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 8px; }
+.mvp-shell .cg-drawer-links button {
+  justify-content: center; color: var(--mvp-text);
+  border: 1px solid var(--mvp-border); background: var(--mvp-panel2);
+}
+.mvp-shell .cg-drawer-links button svg { color: var(--mvp-accent); }
+.mvp-shell .cg-drawer-links button em {
+  font-style: normal; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+  color: var(--mvp-accent); background: #7cc4ff1a; border: 1px solid #7cc4ff33;
+}
+.mvp-shell .cg-drawer-links button:hover { border-color: var(--mvp-accent); color: var(--mvp-accent); }
