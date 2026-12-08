@@ -6,8 +6,10 @@ import {AccountsPanel, ApprovalHistory, DemoScenarios, HandoverPanel, LifecycleT
 import {usePushRoute} from './PushSettings.jsx';
 import './apiMvp.css';
 import StandScene3D from './StandScene3D.jsx';
+import SidebarStatus from './SidebarStatus.jsx';
 import './industrialUI.css';
 import './coldguard.css';
+import './shellLayout.css';
 
 const API = '/api';
 const CAM_HLS_DEFAULT = '/cam/index.m3u8';
@@ -93,10 +95,13 @@ const fmtNum = value => {
   return Number(value).toLocaleString('ko-KR',{maximumFractionDigits:4});
 };
 
+// 담당 분야 목록. 서버는 전 분야 권한을 'all'로 주므로(api/app/main.py) 'all'이 있으면 빈 배열(= 전 분야)로 바꾼다.
+// 이렇게 해야 분야 필터에 'all (0)' 같은 가짜 항목이 생기지 않고, 관리자도 모든 분야 경보에 조치할 수 있다.
 const domainsFor = user => {
-  if (Array.isArray(user?.domains) && user.domains.length) return user.domains;
-  if (typeof user?.domain === 'string' && user.domain) return [user.domain];
-  return [];
+  const raw = Array.isArray(user?.domains) && user.domains.length ? user.domains
+    : typeof user?.domain === 'string' && user.domain ? [user.domain] : [];
+  if (raw.includes('all')) return [];
+  return raw.filter(d => d in DOMAIN_LABEL);
 };
 
 const permissionsFor = user => {
@@ -1119,16 +1124,8 @@ export default function MvpDashboard() {
   return <div className="mvp-shell">
     <header className="mvp-header">
       <Brand/>
-      <div className="mvp-header-status">
-        <i className={health?.status==='ok'||health?.db==='ok'?'ok':''}/>
-        <span>{health?'API 연결 정상':'API 확인 중'}</span>
-        <span className="mvp-divider">|</span>
-        <span>파일 5 재생 · Row {row}</span>
-        <span className="mvp-divider">|</span>
-        <span>카메라: {camMeta.label}</span>
-      </div>
       <div className="mvp-header-actions">
-        <select
+        {selectableDomains.length>1&&<select
           className="mvp-header-domain-select"
           aria-label="담당 분야 필터"
           value={filterDomain}
@@ -1140,7 +1137,7 @@ export default function MvpDashboard() {
               {DOMAIN_LABEL[d]||d} ({domainCounts[d]??0})
             </option>
           ))}
-        </select>
+        </select>}
         <div className="mvp-notif" ref={notifWrapRef}>
           <button
             type="button"
@@ -1215,7 +1212,7 @@ export default function MvpDashboard() {
         {canViewCamera(user)&&<button type="button" className={tab==='camera'?'active':''} onClick={()=>setTab('camera')}><Camera/>설비 카메라 <em>{camMeta.label}</em></button>}
         <button type="button" className={tab==='quality'?'active':''} onClick={()=>setTab('quality')}><Activity/>데이터 품질</button>
         <button type="button" className={tab==='rolls'?'active':''} onClick={()=>setTab('rolls')}><Database/>작업롤 참조 현황</button>
-        <button type="button" className={tab==='alarms'?'active':''} onClick={()=>setTab('alarms')}><AlertTriangle/>경보 및 조치 이력 <em>{alarmCount}</em></button>
+        <button type="button" className={tab==='alarms'?'active':''} onClick={()=>setTab('alarms')}><AlertTriangle/>경보 및 조치 이력 {alarmCount > 0 && <em>{alarmCount}</em>}</button>
         <div className="mvp-side-label">ANALYSIS</div>
         <button type="button" className={tab==='reports'?'active':''} onClick={()=>setTab('reports')}><BarChart3/>분석 산출물</button>
         <div className="mvp-side-label">WORKFLOW</div>
@@ -1224,11 +1221,18 @@ export default function MvpDashboard() {
         <div className="mvp-side-label">SETTINGS</div>
         <button type="button" className={tab==='settings'?'active':''} onClick={()=>setTab('settings')}><Settings/>알림 설정</button>
         {canManageUsers(user)&&<button type="button" className={tab==='accounts'?'active':''} onClick={()=>setTab('accounts')}><Users/>계정 관리</button>}
-        <div className="mvp-side-user">
-          <b>{ROLE_LABEL[user.role]||user.role}</b>
-          <span>{user.username}</span>
-          <small>{userDomains.length?userDomains.map(d=>DOMAIN_LABEL[d]||d).join(' · '):'전 분야 권한'}</small>
-        </div>
+        <SidebarStatus
+          user={user}
+          roleLabel={ROLE_LABEL[user.role]||user.role}
+          domainsText={userDomains.length?userDomains.map(d=>DOMAIN_LABEL[d]||d).join(' · '):'전 분야 권한'}
+          health={health}
+          lastApiError={lastApiError}
+          lastApiSuccess={lastApiSuccess}
+          row={row}
+          isPlaying={isPlaying}
+          camLabel={camMeta.label}
+          camTone={camMeta.badgeClass}
+        />
       </aside>
       <main className="mvp-main">
         <div className="mvp-page-head">
