@@ -10,7 +10,7 @@
 #   4. 분야마다 게이트 통과면 candidate, 탈락이면 rejected로 등록. 운영 반영은 관리자 승인(화면 또는 switch_judge.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-PKL="${1:-}"; BASE="${2:-}"; TAG="${3:-}"
+PKL="${1:-}"; BASE="${2:-}"; TAG="${3:-}"; FSET="${4:-}"   # 4번째(선택): 피처 세트 이름 (예: fs_v4b)
 if [ ! -f "$PKL" ] || [ ! -f "$BASE" ] || [ -z "$TAG" ]; then
   echo "사용: bash scripts/register_worker_model.sh <pkl> <기준값 json> <태그(v5 등)>" >&2; exit 1
 fi
@@ -46,7 +46,7 @@ docker compose --profile airflow run --rm -T airflow python /opt/coldguard/ml/ev
   --stats "/srv/coldguard/models/$TAG/$BNAME" \
   --eval 5=/srv/coldguard/train/tcm5_dataset_5.csv \
   --base "/srv/coldguard/models/$TAG/base.json" \
-  --out "/srv/coldguard/models/$TAG/metrics.json" --name "$TAG"
+  --out "/srv/coldguard/models/$TAG/metrics.json" --name "$TAG" ${FSET:+--feature-set "$FSET"}
 
 echo "▶ 등록"
 docker compose exec -T db sh -c 'psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"' _ \

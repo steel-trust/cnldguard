@@ -30,7 +30,10 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 sys.path.insert(0, os.getenv("ML_PATH", "/srv/coldguard/ml"))
+import inspect  # noqa: E402
 import fs_v3  # noqa: E402  데이터팀 피처 코드 (원본 그대로)
+import fs_v4  # noqa: E402  ver_04 (원본 그대로)
+import fs_v4b  # noqa: E402  ver_04 수정본 (12/8)
 import drift  # noqa: E402
 from judge_v3 import DOMAINS, MODEL_KEY, SPEC, STAND_MAP, to_judgment_rows, wide_from_db  # noqa: E402
 
@@ -44,7 +47,7 @@ IDLE_SEC = float(os.getenv("WORKER_IDLE_SEC", "0.5"))
 DRIFT_WINDOW = int(os.getenv("DRIFT_WINDOW", "500"))   # 재생 구간에서 이만큼 쌓일 때마다 PSI 기록
 MODEL_ROOT = Path(os.getenv("MODEL_STORE", "/srv/coldguard/models")).resolve()
 LOCK_KEY = 7_2026_12_07
-FEATURE_SETS = {"fs_v3": fs_v3}                         # 피처가 바뀌면 새 모듈을 추가 (이전 것은 지우지 않음)
+FEATURE_SETS = {"fs_v3": fs_v3, "fs_v4": fs_v4, "fs_v4b": fs_v4b}                         # 피처가 바뀌면 새 모듈을 추가 (이전 것은 지우지 않음)
 
 _stop = False
 
@@ -240,9 +243,12 @@ def step(conn, cache: ModelCache) -> bool:
             save_baseline(conn, base, base["stats"], hi, [])
             feed(conn, hi)
             return True
-        r = F.process_batch(raw, base["stats"])
-        feat = r["features"]                        # 키(data_id·row_num·coil_id) + 피처 30개 + 보조 칸
         thresholds = dict(bundle["thresholds"]) | thr   # 경보선은 규칙(rule.params)이 기준
+        if "models" in inspect.signature(F.process_batch).parameters:   # ver_04: 기준선 후보를 ML 정상으로 고름
+            r = F.process_batch(raw, base["stats"], models=bundle["models"], thresholds=thresholds)
+        else:
+            r = F.process_batch(raw, base["stats"])
+        feat = r["features"]                        # 키(data_id·row_num·coil_id) + 피처 30개 + 보조 칸
         ml = F.predict_ml(feat, bundle["models"], thresholds)
         rows = to_judgment_rows(feat, ml, thresholds,
                                 roll_ids=raw[["coil_id"] + [f"roll_id_{s}" for s in range(1, 6)]])

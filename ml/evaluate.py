@@ -25,9 +25,23 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import inspect  # noqa: E402
 import fs_v3  # noqa: E402
+import fs_v4  # noqa: E402  ver_04 (데이터팀 원본 그대로, v5 평가에 쓴 것)
+import fs_v4b  # noqa: E402  ver_04 수정본 (12/8 "버전6", 압하 제품→강종 보정. FEATURE_VERSION 이름은 fs_v4와 같음)
 
-FEATURE_SETS = {"fs_v3": fs_v3}
+FEATURE_SETS = {"fs_v3": fs_v3, "fs_v4": fs_v4, "fs_v4b": fs_v4b}
+# 기준값 JSON의 feature_version → 피처 세트. 같은 이름을 쓰는 세트가 둘 이상이면 None (자동 선택 금지, --feature-set 필수)
+BY_VERSION: dict = {}
+for _k, _m in FEATURE_SETS.items():
+    BY_VERSION[_m.FEATURE_VERSION] = None if _m.FEATURE_VERSION in BY_VERSION else _k
+
+
+def run_batch(fs, raw, S, models, thresholds):
+    """process_batch 호출. ver_04부터는 기준선 후보를 ML로 고르므로 모델·경보선을 같이 넘긴다."""
+    if "models" in inspect.signature(fs.process_batch).parameters:
+        return fs.process_batch(raw, S, models=models, thresholds=thresholds)
+    return fs.process_batch(raw, S)
 F = fs_v3                                      # 정답 컬럼 이름 등 공통 상수
 TARGETS = {
     "reduction": ["Anomaly_Reduction"],
@@ -74,7 +88,7 @@ def evaluate(eval_df: pd.DataFrame, stats: dict, models: dict, thresholds: dict,
     raw = eval_df.drop(columns=[c for c in eval_df.columns if c.startswith("Anomaly_")])
     S, preds = stats, []
     for i in range(0, len(raw), batch):
-        r = fs.process_batch(raw.iloc[i:i + batch], S)
+        r = run_batch(fs, raw.iloc[i:i + batch], S, models, thresholds)
         S = r["stats"]
         preds.append(fs.predict_ml(r["features"], models, thresholds))
     pred = pd.concat(preds, ignore_index=True)
@@ -147,16 +161,26 @@ def main() -> None:
     train = sorted(int(x) for x in bundle.get("train_datasets", []))
     if not train or any(x not in (3, 4) for x in train):
         raise SystemExit(f"학습 데이터가 파일 3·4가 아닙니다: {train or '기록 없음'} (pkl의 train_datasets 확인)")
-    fset = a.feature_set or bundle.get("feature_set", "fs_v3")
+    stats = json.loads(Path(a.stats).read_text())
+    if int(stats.get("last", {}).get("5", {}).get("row_num", -1)) >= 0:
+        raise SystemExit("기준값 JSON이 이미 파일 5를 처리한 상태입니다 (평가 데이터 누수). 초기(b0) JSON을 쓰세요")
+    fv = stats.get("feature_version")
+    fset = a.feature_set or bundle.get("feature_set") or (BY_VERSION.get(fv, "fs_v3") if fv in BY_VERSION or fv is None else fv)
+    if fset is None:
+        raise SystemExit(f"피처 버전 {fv}를 쓰는 피처 세트가 여러 개입니다. --feature-set으로 정해 주세요")
     if fset not in FEATURE_SETS:
         raise SystemExit(f"모르는 피처 세트: {fset} (ml/에 새 피처 코드를 추가하고 FEATURE_SETS에 등록)")
+    if stats.get("feature_version") not in (None, FEATURE_SETS[fset].FEATURE_VERSION):
+        raise SystemExit(f"기준값 JSON 피처 버전({stats.get('feature_version')})이 {fset}와 다릅니다")
     feats = bundle.get("features")
-    if feats is not None and list(feats) != list(FEATURE_SETS[fset].FEATURES):
+    want = list(FEATURE_SETS[fset].FEATURES)
+    # 피처 목록은 리스트 하나이거나, 분야별 dict(ver_04: {"reduction": [...], ...})일 수 있다
+    lists = list(feats.values()) if isinstance(feats, dict) else [feats]
+    if feats is not None and any(list(x) != want for x in lists):
         raise SystemExit(f"pkl의 피처 목록이 {fset}와 다릅니다 (이름·순서). 피처를 바꿨다면 새 피처 세트로 등록해야 합니다")
     if set(bundle["models"]) != set(TARGETS):
         raise SystemExit(f"모델 키가 다릅니다: {sorted(bundle['models'])} (필요: {sorted(TARGETS)})")
 
-    stats = json.loads(Path(a.stats).read_text())
     eval_id, eval_df = read_csv(a.eval)
     if eval_id != 5:
         raise SystemExit("평가는 파일 5만 씁니다")
