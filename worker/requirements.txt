@@ -1,0 +1,7 @@
+# 데이터팀 학습 환경과 같은 버전 (pkl 호환). 바꾸려면 모델을 다시 만들고 sha256도 다시 등록
+scikit-learn==1.9.0
+catboost==1.2.10
+numpy
+pandas
+joblib
+psycopg[binary]==3.2.*

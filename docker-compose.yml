@@ -9,6 +9,7 @@ services:
       CAM_DB_PASSWORD: ${CAM_DB_PASSWORD}        
       SEED_USER_PASSWORD: ${SEED_USER_PASSWORD} 
       ML_DB_PASSWORD: ${ML_DB_PASSWORD:-}          # MLOps 학습·평가 계정 (10_mlops_roles.sh)
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:-}  # B안 판정기 계정 (12_bworker_role.sh)
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -28,6 +29,8 @@ services:
       DB_PASSWORD: ${API_DB_PASSWORD}
       SESSION_SECRET: ${SESSION_SECRET}
       REPLAY_START: "2000"
+      # a = 경보를 API가 만든다(A안, 기본) / worker = 판정기가 판정·경보를 만든다(B안, worker 프로필과 같이 켬)
+      JUDGE_MODE: ${JUDGE_MODE:-a}
     ports:
       - "8000:8000"          # 로컬 개발용(같은 와이파이의 웹 담당도 접속). 서버 배포 때는 nginx 뒤로 숨긴다
     depends_on:
@@ -58,6 +61,27 @@ services:
       - "8080:80"            # 브라우저: http://localhost:8080 (같은 네트워크의 다른 PC는 http://<이 PC IP>:8080)
     depends_on:
       - api
+
+  # ── B안 판정기: 재생 위치까지 코일을 순서대로 판정 → judgment·경보 ──
+  # 켜기: .env에 JUDGE_MODE=worker, WORKER_DB_PASSWORD 넣고 docker compose --profile worker up -d --build
+  worker:
+    build: ./worker
+    profiles: ["worker"]
+    environment:
+      DB_HOST: db
+      DB_NAME: coldguard
+      DB_USER: coldguard_worker
+      DB_PASSWORD: ${WORKER_DB_PASSWORD}
+      REPLAY_START: "2000"
+      MODEL_STORE: /srv/coldguard/models
+      ML_PATH: /srv/coldguard/ml
+    volumes:
+      - ./ml:/srv/coldguard/ml:ro                 # 데이터팀 피처 코드
+      - ./models:/srv/coldguard/models:ro         # 모델 파일·기준값 JSON (git 밖). 판정기는 읽기만
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
 
   # ── MLOps (Airflow 3 + MLflow) ──
   # 켜기: docker compose --profile airflow up -d --build
@@ -119,6 +143,9 @@ services:
       - ./demo:/demo:ro
       - ./scripts:/scripts:ro
       - ./models:/srv/coldguard/models          # 모델 저장소 (git 밖)
+      - ./ml:/opt/coldguard/ml:ro                # 피처·학습 코드 (ml/train.py)
+      # 라벨 있는 학습 CSV(tcm5_dataset_3·4·5.csv) 폴더. 맥 로컬에서만 지정한다 (서버·저장소에 두지 않음)
+      - ${TRAIN_DATA_DIR:-./data/train}:/srv/coldguard/train:ro
     ports:
       - "127.0.0.1:8081:8080"
     depends_on:
