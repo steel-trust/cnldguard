@@ -1141,6 +1141,8 @@ export default function MvpDashboard() {
   const userDomains=domainsFor(user);
   const selectableDomains=userDomains.length?userDomains:Object.keys(DOMAIN_LABEL);
   const alarmCount=alarms.length;
+  // 사이드바 배지는 아직 처리할 경보(조치 완료가 아닌 것)만 센다. 모두 조치 완료면 배지가 사라진다.
+  const pendingAlarmCount=alarms.filter(a=>a.status!=='done').length;
   const row=replay?.row_num??replay?.rowNo??'—';
   const state=replay?.state||'—';
   const isPlaying=['playing','running','play'].includes(String(state).toLowerCase());
@@ -1286,7 +1288,7 @@ export default function MvpDashboard() {
         {canViewCamera(user)&&<button type="button" className={tab==='camera'?'active':''} onClick={()=>setTab('camera')}><Camera/>설비 카메라 <em>{camMeta.label}</em></button>}
         <button type="button" className={tab==='quality'?'active':''} onClick={()=>setTab('quality')}><Activity/>데이터 품질</button>
         <button type="button" className={tab==='rolls'?'active':''} onClick={()=>setTab('rolls')}><Database/>작업롤 참조 현황</button>
-        <button type="button" className={tab==='alarms'?'active':''} onClick={()=>setTab('alarms')}><AlertTriangle/>경보 및 조치 이력 {alarmCount > 0 && <em>{alarmCount}</em>}</button>
+        <button type="button" className={tab==='alarms'?'active':''} onClick={()=>setTab('alarms')}><AlertTriangle/>경보 및 조치 이력 {pendingAlarmCount > 0 && <em title="조치 완료가 아닌 경보">{pendingAlarmCount}</em>}</button>
         <div className="mvp-side-label">ANALYSIS</div>
         <button type="button" className={tab==='reports'?'active':''} onClick={()=>setTab('reports')}><BarChart3/>분석 산출물</button>
         <div className="mvp-side-label">WORKFLOW</div>
