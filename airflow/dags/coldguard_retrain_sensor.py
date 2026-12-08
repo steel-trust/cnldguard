@@ -141,6 +141,8 @@ def coldguard_retrain_sensor():
                "--train", f"3={files[3]}", "--train", f"4={files[4]}", "--eval", f"5={files[5]}",
                "--like", str(like), "--like-sha256", b["sha256"], "--stats", str(stats),
                "--out", str(out), "--version", run["tag"]]
+        if b["params"].get("feature_set"):
+            cmd += ["--feature-set", b["params"]["feature_set"]]      # 운영 모델과 같은 피처 세트로 학습
         print(" ".join(cmd))
         subprocess.run(cmd, check=True)
         meta = json.loads((out / "metrics.json").read_text())

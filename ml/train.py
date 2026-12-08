@@ -29,11 +29,11 @@ import pandas as pd
 from sklearn.base import clone
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import fs_v3 as F  # noqa: E402
-from evaluate import evaluate, labels as _labels, read_csv as _read, sha256  # noqa: E402  평가는 한 곳(evaluate.py)
+from evaluate import BY_VERSION, FEATURE_SETS, evaluate, labels as _labels, read_csv as _read, sha256  # noqa: E402  평가는 한 곳(evaluate.py)
 
 
-def train(train_df: pd.DataFrame, stats: dict, like: dict, only: list[str] | None) -> dict:
+def train(train_df: pd.DataFrame, stats: dict, like: dict, only: list[str] | None, F) -> dict:
+    """F = 피처 세트 모듈 (운영 모델과 같은 것: fs_v3, fs_v4 …)"""
     y = _labels(train_df)
     raw = train_df.drop(columns=[c for c in train_df.columns if c.startswith("Anomaly_")])
     feat = F.build_features(raw, stats)                      # 학습 제품은 모두 기준선 있음 → 고정 기준선
@@ -61,6 +61,7 @@ def main() -> None:
     ap.add_argument("--out", required=True, help="결과 폴더, 예: models/v4")
     ap.add_argument("--only", nargs="*", help="이 분야만 다시 학습 (reduction workroll bearing electric)")
     ap.add_argument("--batch", type=int, default=100)
+    ap.add_argument("--feature-set", default=None, help="피처 세트 (기본: --like 모델의 것, 없으면 기준값 JSON의 feature_version)")
     ap.add_argument("--version", default=None, help="pkl에 적을 버전 이름 (기본: 폴더 이름)")
     a = ap.parse_args()
 
@@ -69,6 +70,18 @@ def main() -> None:
         raise SystemExit("--like 모델 sha256 불일치. 열지 않습니다")
     like = joblib.load(like_path)
     stats = json.loads(Path(a.stats).expanduser().read_text())
+    if int(stats.get("last", {}).get("5", {}).get("row_num", -1)) >= 0:
+        raise SystemExit("기준값 JSON이 이미 파일 5를 처리한 상태입니다 (평가 데이터 누수). 초기(b0) JSON을 쓰세요")
+    # 피처 세트는 복제할 모델(--like)을 따른다. 없으면 기준값 JSON의 feature_version으로 정한다
+    fset = a.feature_set or like.get("feature_set") or BY_VERSION.get(stats.get("feature_version"), "fs_v3")
+    if fset is None:
+        raise SystemExit("피처 버전 이름이 같은 세트가 여러 개입니다. --feature-set으로 정해 주세요")
+    if fset not in FEATURE_SETS:
+        raise SystemExit(f"모르는 피처 세트: {fset}")
+    if stats.get("feature_version") not in (None, FEATURE_SETS[fset].FEATURE_VERSION):
+        raise SystemExit(f"기준값 JSON 피처 버전({stats.get('feature_version')})이 {fset}와 다릅니다")
+    F = FEATURE_SETS[fset]
+    print(f"피처 세트: {fset}")
     parts = [_read(s) for s in a.train]
     if any(fid not in (3, 4) for fid, _ in parts):
         raise SystemExit("학습은 파일 3·4만 씁니다")
@@ -77,9 +90,9 @@ def main() -> None:
     if eval_id != 5:
         raise SystemExit("평가는 파일 5만 씁니다")
 
-    models = train(train_df, stats, like, a.only)
+    models = train(train_df, stats, like, a.only, F)
     thresholds = dict(like["thresholds"])
-    metrics = evaluate(eval_df, stats, models, thresholds, a.batch)
+    metrics = evaluate(eval_df, stats, models, thresholds, a.batch, fset)
 
     out = Path(a.out).expanduser()
     out.mkdir(parents=True, exist_ok=True)
@@ -87,14 +100,14 @@ def main() -> None:
     shutil.copyfile(Path(a.stats).expanduser(), out / stats_name)
     bundle = {"version": a.version or out.name, "models": models, "targets": like.get("targets"),
               "thresholds": thresholds, "train_datasets": sorted(fid for fid, _ in parts),
-              "baseline_file": stats_name, "feature_set": "fs_v3", "trained_like": like.get("version")}
+              "baseline_file": stats_name, "feature_set": fset, "trained_like": like.get("version")}
     joblib.dump(bundle, out / "model.pkl", compress=3)
     digest = sha256(out / "model.pkl")
     try:
         commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
     except OSError:
         commit = ""
-    meta = {"sha256": digest, "feature_set": "fs_v3", "train_data": bundle["train_datasets"], "test_data": eval_id,
+    meta = {"sha256": digest, "feature_set": fset, "train_data": bundle["train_datasets"], "test_data": eval_id,
             "code_commit": commit or None, "trained_like": bundle["trained_like"], "metrics": metrics}
     (out / "metrics.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2))
     print(json.dumps({k: v for k, v in metrics.items() if not k.startswith("_")}, ensure_ascii=False, indent=1))
@@ -104,7 +117,7 @@ def main() -> None:
         import mlflow
         mlflow.set_experiment("coldguard-retrain")
         with mlflow.start_run(run_name=bundle["version"]) as run:
-            mlflow.log_params({"feature_set": "fs_v3", "train_data": "3,4", "test_data": eval_id, "batch": a.batch,
+            mlflow.log_params({"feature_set": fset, "train_data": "3,4", "test_data": eval_id, "batch": a.batch,
                                "trained_like": str(bundle["trained_like"]), "sha256": digest[:16],
                                **{f"thr_{k}": v for k, v in thresholds.items()}})
             for d, m in metrics.items():
