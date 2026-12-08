@@ -1342,10 +1342,13 @@ export default function MvpDashboard() {
               </button>
             ))}
           </section>
-          {filterDomain!=='all'&&<div className="cg-domain-next">
-            <span>{DOMAIN_LABEL[filterDomain]||filterDomain} 분야로 거르는 중</span>
-            <button type="button" className="mvp-text-btn" onClick={()=>goTo('alarms')}>이 분야 경보 목록 →</button>
-            <button type="button" className="mvp-text-btn" onClick={()=>goTo('reports')}>이 분야 분석 리포트 →</button>
+          {filterDomain!=='all'&&<div className="cg-domain-next" role="status">
+            <span className="cg-filter-chip"><small>분야 필터</small>{DOMAIN_LABEL[filterDomain]||filterDomain}<button type="button" aria-label="분야 필터 해제" title="분야 필터 해제" onClick={()=>setFilterDomain('all')}><X size={12}/></button></span>
+            <span className="cg-domain-next-text">화면 전체가 이 분야 기준으로 바뀌었습니다</span>
+            <div className="cg-domain-next-actions">
+              <button type="button" className="cg-btn sm" onClick={()=>goTo('alarms')}><AlertTriangle size={15} aria-hidden="true"/>{DOMAIN_LABEL[filterDomain]||filterDomain} 경보 목록</button>
+              <button type="button" className="cg-btn sm" onClick={()=>goTo('reports')}><BarChart3 size={15} aria-hidden="true"/>{DOMAIN_LABEL[filterDomain]||filterDomain} 분석 리포트</button>
+            </div>
           </div>}
 
           <EquipmentMonitorPanel
