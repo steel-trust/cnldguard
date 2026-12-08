@@ -1212,7 +1212,7 @@ export default function MvpDashboard() {
         {canViewCamera(user)&&<button type="button" className={tab==='camera'?'active':''} onClick={()=>setTab('camera')}><Camera/>설비 카메라 <em>{camMeta.label}</em></button>}
         <button type="button" className={tab==='quality'?'active':''} onClick={()=>setTab('quality')}><Activity/>데이터 품질</button>
         <button type="button" className={tab==='rolls'?'active':''} onClick={()=>setTab('rolls')}><Database/>작업롤 참조 현황</button>
-        <button type="button" className={tab==='alarms'?'active':''} onClick={()=>setTab('alarms')}><AlertTriangle/>경보 및 조치 이력 <em>{alarmCount}</em></button>
+        <button type="button" className={tab==='alarms'?'active':''} onClick={()=>setTab('alarms')}><AlertTriangle/>경보 및 조치 이력 {alarmCount > 0 && <em>{alarmCount}</em>}</button>
         <div className="mvp-side-label">ANALYSIS</div>
         <button type="button" className={tab==='reports'?'active':''} onClick={()=>setTab('reports')}><BarChart3/>분석 산출물</button>
         <div className="mvp-side-label">WORKFLOW</div>

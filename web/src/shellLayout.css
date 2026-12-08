@@ -13,33 +13,28 @@
 :root[data-theme="light"] .mvp-shell { --cg-bad: #c93a3a; }
 
 /* ---------- 1. 사이드바 고정 (데스크톱) ---------- */
-@media (min-width: 721px) {
-  .mvp-shell .mvp-body { align-items: start; }
+@media (min-width: 1051px) {
+  .mvp-shell .mvp-body {
+    grid-template-columns: 252px minmax(0, 1fr);
+    align-items: start;
+  }
   .mvp-shell .mvp-sidebar {
     position: sticky;
     top: var(--cg-header-h);
-    height: calc(100vh - var(--cg-header-h));
-    height: calc(100dvh - var(--cg-header-h));
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding-bottom: 0;
-    scrollbar-width: thin;
-    scrollbar-color: #7cc4ff33 transparent;
+    min-height: calc(100dvh - var(--cg-header-h));
   }
-  .mvp-shell .mvp-sidebar::-webkit-scrollbar { width: 6px; }
-  .mvp-shell .mvp-sidebar::-webkit-scrollbar-thumb { background: #7cc4ff33; border-radius: 6px; }
-  .mvp-shell .mvp-sidebar::-webkit-scrollbar-track { background: transparent; }
 }
+
+.mvp-shell .mvp-sidebar > button { white-space: nowrap; }
+.mvp-shell .mvp-sidebar > button em { flex: none; white-space: nowrap; }
 
 /* ---------- 2. 사이드바 하단 상태 카드 ---------- */
 .cg-side-status {
   margin-top: auto;
-  position: sticky;
-  bottom: 0;
+  position: static;
   display: grid;
   gap: 8px;
   padding: 14px 0 14px;
-  /* 메뉴가 길어 스크롤될 때 카드 뒤로 메뉴가 비치지 않도록 */
   background: linear-gradient(180deg, transparent, var(--mvp-panel) 18px);
 }
 .cg-ss-card {
@@ -154,3 +149,34 @@ html:has(.mvp-shell) { scrollbar-width: thin; scrollbar-color: #7cc4ff33 transpa
 
 /* 텍스트 선택 색 */
 .mvp-shell ::selection { background: #7cc4ff40; }
+
+
+/* Split windows and short desktop viewports use as many rows as the tabs need. */
+@media (max-width: 1050px), (max-height: 700px) {
+  .mvp-shell .mvp-body { display: block; }
+  .mvp-shell .mvp-sidebar {
+    display: flex;
+    flex-flow: row wrap;
+    align-items: center;
+    position: static;
+    min-height: 0;
+    overflow: visible;
+    padding: 8px 12px;
+    gap: 4px;
+    border-right: 0;
+    border-bottom: 1px solid var(--cg-glass-border);
+  }
+  .mvp-shell .mvp-sidebar > button {
+    flex: none;
+    min-height: 36px;
+    padding: 6px 9px;
+    gap: 6px;
+  }
+  .mvp-shell .mvp-side-label { display: none; }
+  .mvp-shell .cg-side-status {
+    flex-basis: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: 0;
+    padding: 4px 0 0;
+  }
+}
