@@ -152,7 +152,7 @@ export function MethodCompare({api, judgmentId, labels}) {
 /* ======================================================================
    4. 교체 승인·반려 이력
    ====================================================================== */
-export function ApprovalHistory({api, labels}) {
+export function ApprovalHistory({api, labels, onOpenAlarm}) {
   const [state, setState] = useState({loading: true});
   const load = useCallback(signal => {
     setState(s => ({...s, loading: true}));
@@ -175,7 +175,7 @@ export function ApprovalHistory({api, labels}) {
       : state.error ? <div className="mvp-error">{state.error}</div>
       : !state.items.length ? <p className="mvp-empty">아직 승인·반려 이력이 없습니다.</p>
       : <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr>{cols.map(c => <th key={c.label}>{c.label}</th>)}</tr></thead>
-          <tbody>{state.items.map((r, i) => <tr key={r.action_id ?? i}>{cols.map(c => <td key={c.label}>{c.label === '결과' ? <span className={`mvp-pill ${r.decision === 'approved' ? 'ok' : 'warn'}`}>{c.value(r)}</span> : (typeof c.value === 'function' ? c.value(r) : r[c.key]) || '—'}</td>)}</tr>)}</tbody></table></div>}
+          <tbody>{state.items.map((r, i) => <tr key={r.action_id ?? i} className={onOpenAlarm && r.alarm_id != null ? 'mvp-click-row' : undefined} onClick={onOpenAlarm && r.alarm_id != null ? () => onOpenAlarm({alarm_id: r.alarm_id, domain: r.domain, status: r.alarm_status}) : undefined} title={onOpenAlarm && r.alarm_id != null ? '경보 상세 열기' : undefined}>{cols.map(c => <td key={c.label}>{c.label === '결과' ? <span className={`mvp-pill ${r.decision === 'approved' ? 'ok' : 'warn'}`}>{c.value(r)}</span> : (typeof c.value === 'function' ? c.value(r) : r[c.key]) || '—'}</td>)}</tr>)}</tbody></table></div>}
   </section>;
 }
 
