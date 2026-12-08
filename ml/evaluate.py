@@ -28,20 +28,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inspect  # noqa: E402
 import fs_v3  # noqa: E402
 import fs_v4  # noqa: E402  ver_04 (데이터팀 원본 그대로, v5 평가에 쓴 것)
+import fs_v4c  # noqa: E402  fs_v4 + 작업롤 기준선은 롤 교체 직후 코일로만 (스틸트러스트 수정)
+import fs_v4d  # noqa: E402  fs_v4c + 압하·베어링 기준선은 먼저 등록
 import fs_v4b  # noqa: E402  ver_04 수정본 (12/8 "버전6", 압하 제품→강종 보정. FEATURE_VERSION 이름은 fs_v4와 같음)
+import fs_v2  # noqa: E402  모델팀 v2 Ridge 고정 기준선 (v10 계열)
 
-FEATURE_SETS = {"fs_v3": fs_v3, "fs_v4": fs_v4, "fs_v4b": fs_v4b}
+FEATURE_SETS = {"fs_v2": fs_v2, "fs_v3": fs_v3, "fs_v4": fs_v4, "fs_v4b": fs_v4b, "fs_v4c": fs_v4c, "fs_v4d": fs_v4d}
 # 기준값 JSON의 feature_version → 피처 세트. 같은 이름을 쓰는 세트가 둘 이상이면 None (자동 선택 금지, --feature-set 필수)
 BY_VERSION: dict = {}
 for _k, _m in FEATURE_SETS.items():
     BY_VERSION[_m.FEATURE_VERSION] = None if _m.FEATURE_VERSION in BY_VERSION else _k
 
 
-def run_batch(fs, raw, S, models, thresholds):
-    """process_batch 호출. ver_04부터는 기준선 후보를 ML로 고르므로 모델·경보선을 같이 넘긴다."""
-    if "models" in inspect.signature(fs.process_batch).parameters:
-        return fs.process_batch(raw, S, models=models, thresholds=thresholds)
-    return fs.process_batch(raw, S)
+def run_batch(fs, raw, S, models, thresholds, bundle=None):
+    """process_batch 호출. ver_04부터는 기준선 후보를 ML로 고르므로 모델·경보선을 같이 넘긴다.
+    fs_v2는 고정 기준선이 pkl 안에 있어서 묶음(bundle)도 넘긴다."""
+    sig = inspect.signature(fs.process_batch).parameters
+    kw = {}
+    if "models" in sig:
+        kw.update(models=models, thresholds=thresholds)
+    if "bundle" in sig:
+        kw["bundle"] = bundle
+    return fs.process_batch(raw, S, **kw)
 F = fs_v3                                      # 정답 컬럼 이름 등 공통 상수
 TARGETS = {
     "reduction": ["Anomaly_Reduction"],
@@ -82,13 +90,13 @@ def sha256(p: Path) -> str:
 
 
 def evaluate(eval_df: pd.DataFrame, stats: dict, models: dict, thresholds: dict, batch: int,
-             feature_set: str = "fs_v3") -> dict:
+             feature_set: str = "fs_v3", bundle: dict | None = None) -> dict:
     fs = FEATURE_SETS[feature_set]
     y = labels(eval_df)
     raw = eval_df.drop(columns=[c for c in eval_df.columns if c.startswith("Anomaly_")])
     S, preds = stats, []
     for i in range(0, len(raw), batch):
-        r = run_batch(fs, raw.iloc[i:i + batch], S, models, thresholds)
+        r = run_batch(fs, raw.iloc[i:i + batch], S, models, thresholds, bundle)
         S = r["stats"]
         preds.append(fs.predict_ml(r["features"], models, thresholds))
     pred = pd.concat(preds, ignore_index=True)
@@ -176,7 +184,8 @@ def main() -> None:
     want = list(FEATURE_SETS[fset].FEATURES)
     # 피처 목록은 리스트 하나이거나, 분야별 dict(ver_04: {"reduction": [...], ...})일 수 있다
     lists = list(feats.values()) if isinstance(feats, dict) else [feats]
-    if feats is not None and any(list(x) != want for x in lists):
+    if feats is not None and not getattr(FEATURE_SETS[fset], "PER_MODEL_FEATURES", False) \
+            and any(list(x) != want for x in lists):
         raise SystemExit(f"pkl의 피처 목록이 {fset}와 다릅니다 (이름·순서). 피처를 바꿨다면 새 피처 세트로 등록해야 합니다")
     if set(bundle["models"]) != set(TARGETS):
         raise SystemExit(f"모델 키가 다릅니다: {sorted(bundle['models'])} (필요: {sorted(TARGETS)})")
@@ -185,7 +194,7 @@ def main() -> None:
     if eval_id != 5:
         raise SystemExit("평가는 파일 5만 씁니다")
     thresholds = {k: float(v) for k, v in bundle["thresholds"].items()}
-    metrics = evaluate(eval_df, stats, bundle["models"], thresholds, a.batch, fset)
+    metrics = evaluate(eval_df, stats, bundle["models"], thresholds, a.batch, fset, bundle)
     base = json.loads(Path(a.base).read_text())
     gate = {d: gate_check(base.get(d), m) for d, m in metrics.items() if not d.startswith("_")}
 

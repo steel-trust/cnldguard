@@ -10,7 +10,8 @@
 #   4. 분야마다 게이트 통과면 candidate, 탈락이면 rejected로 등록. 운영 반영은 관리자 승인(화면 또는 switch_judge.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-PKL="${1:-}"; BASE="${2:-}"; TAG="${3:-}"; FSET="${4:-}"   # 4번째(선택): 피처 세트 이름 (예: fs_v4b)
+PKL="${1:-}"; BASE="${2:-}"; TAG="${3:-}"; FSET="${4:-}"   # 4번째(선택): 피처 세트 이름 (예: fs_v4b, fs_v2)
+# 환경변수 GATE_BASE=<json>: 게이트 비교 기준을 DB 대신 이 파일로 (기준 재정비용)
 if [ ! -f "$PKL" ] || [ ! -f "$BASE" ] || [ -z "$TAG" ]; then
   echo "사용: bash scripts/register_worker_model.sh <pkl> <기준값 json> <태그(v5 등)>" >&2; exit 1
 fi
@@ -31,6 +32,11 @@ if command -v sha256sum >/dev/null; then SHA=$(sha256sum "models/$TAG/model.pkl"
 else SHA=$(shasum -a 256 "models/$TAG/model.pkl" | cut -d' ' -f1); fi
 echo "모델 파일: models/$TAG/model.pkl  sha256: $SHA"
 
+if [ -n "${GATE_BASE:-}" ]; then
+  # 비교 기준을 직접 지정 (예: 기준 재정비 때 공정하게 다시 채점한 v2 지표). 근거는 문서에 남긴다
+  echo "▶ 비교 기준 지표: $GATE_BASE (DB 대신 지정)"
+  cp "$GATE_BASE" "models/$TAG/base.json"
+else
 echo "▶ 비교 기준 지표 읽기"
 docker compose exec -T db sh -c 'psql -tAq -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "models/$TAG/base.json" <<'SQL'
 SELECT coalesce(json_object_agg(domain, metrics), '{}') FROM (
@@ -38,6 +44,7 @@ SELECT coalesce(json_object_agg(domain, metrics), '{}') FROM (
    WHERE status IN ('active', 'retired') AND metrics ? 'recall'
    ORDER BY domain, (status = 'active') DESC, updated_at DESC) x;
 SQL
+fi
 cat "models/$TAG/base.json"
 
 echo "▶ 평가 (파일 5, 판정기와 같은 방식). 몇 분 걸립니다"
