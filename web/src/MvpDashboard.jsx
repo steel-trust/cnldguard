@@ -845,6 +845,7 @@ export default function MvpDashboard() {
   const [nextBefore,setNextBefore]=useState(null);
   const [loadingMore,setLoadingMore]=useState(false);
   const [approvals,setApprovals]=useState([]);
+  const [approvalPending,setApprovalPending]=useState(null);
   const [filterStatus,setFilterStatus]=useState('all');
   const [filterDomain,setFilterDomain]=useState('all');
   // 화면 전체가 같이 쓰는 스탠드('all' | '1'~'5')·작업롤 필터. 경보·작업롤·분석 리포트 탭에 함께 적용된다.
@@ -1139,13 +1140,14 @@ export default function MvpDashboard() {
     finally{setBusy(false);}
   }
   async function approve(actionId,result) {
-    setBusy(true);
+    setBusy(true);setApprovalPending(`${actionId}:${result}`);
     try{
       await api(`/actions/${actionId}/approval`,{method:'POST',body:JSON.stringify({result,...(approvalReason[actionId]?.trim()?{reason:approvalReason[actionId].trim()}:{})})});
       pushNotice('info',result==='approved'?'교체 요청을 승인했습니다.':'교체 요청을 반려했습니다.');
+      setApprovalReason(old=>{const n={...old};delete n[actionId];return n;});
       await refresh();
     }catch(e){pushNotice('error',`승인 처리 실패: ${e.message}`);}
-    finally{setBusy(false);}
+    finally{setBusy(false);setApprovalPending(null);}
   }
 
   // 울리는 경보: 새로 감지됐고 아직 '미확인' 상태인 경보. 확인/조치하거나 '경보음 끄기'를 누르면 멈춤
@@ -1525,9 +1527,19 @@ export default function MvpDashboard() {
           {nextBefore&&<div className="mvp-load-more"><button disabled={loadingMore} onClick={loadMoreAlarms}>{loadingMore?'불러오는 중…':'이전 경보 더 보기'}</button></div>}
         </section>}
 
-                {tab==='approvals'&&canApprove(user)&&<section className="mvp-panel">
-          <div className="mvp-panel-head"><div><span className="mvp-eyebrow">REPLACEMENT APPROVAL</span><h2>승인 대기 교체 요청</h2></div><span className="mvp-muted">{approvals.length}건</span></div>
-          {!approvals.length?<p className="mvp-empty">승인 대기 중인 교체 요청이 없습니다.</p>:approvals.map(a=><article className="mvp-approval" key={a.action_id}><div><b><button type="button" className="mvp-text-btn cg-inline-link" title="경보 상세 열기" onClick={()=>openAlarmById(a)}>경보 #{a.alarm_id}</button> · {DOMAIN_LABEL[a.domain]||a.domain}</b><span>{a.requested_by||a.username||'요청자 미상'} · {fmtDate(a.created_at)}</span><p>{a.reason||a.memo||'요청 사유 없음'}</p></div><div className="mvp-approval-actions"><input value={approvalReason[a.action_id]||''} onChange={e=>setApprovalReason(old=>({...old,[a.action_id]:e.target.value}))} placeholder="승인·반려 사유 (선택)"/><button disabled={busy} onClick={()=>approve(a.action_id,'approved')}>승인</button><button className="danger" disabled={busy} onClick={()=>approve(a.action_id,'rejected')}>반려</button></div></article>)}
+        {tab==='approvals'&&canApprove(user)&&<section className="mvp-panel">
+          <div className="mvp-panel-head">
+            <div><span className="mvp-eyebrow">REPLACEMENT APPROVAL</span><h2>승인 대기 교체 요청</h2></div>
+            <span className={`cg-count-pill ${approvals.length?'warn':''}`}>{approvals.length?`대기 ${approvals.length}건`:'대기 없음'}</span>
+          </div>
+          {!approvals.length
+            ?<div className="cg-empty"><ShieldCheck size={22} aria-hidden="true"/><b>승인 대기 중인 교체 요청이 없습니다</b><span>작업자가 경보에서 '교체 요청'을 저장하면 여기에 나타납니다.</span></div>
+            :<div className="cg-approval-list">{approvals.map(a=><ApprovalCard key={a.action_id} item={a}
+                reason={approvalReason[a.action_id]||''}
+                onReason={v=>setApprovalReason(old=>({...old,[a.action_id]:v}))}
+                onDecide={result=>approve(a.action_id,result)}
+                busy={busy} pending={approvalPending}
+                onOpenAlarm={openAlarmById} onOpenStand={openStand}/>)}</div>}
         </section>}
         {tab==='approvals'&&canApprove(user)&&<ApprovalHistory api={api} labels={REPORT_LABELS} onOpenAlarm={openAlarmById}/>}
         {tab==='handover'&&<HandoverPanel api={api} user={user} labels={REPORT_LABELS} onOpenAlarm={openAlarmById}/>}
@@ -1669,6 +1681,45 @@ function alarmTarget(a) {
   if(a?.roll?.roll_id)return `롤 ${a.roll.roll_id}`;
   if(a?.stand!=null&&a.stand!=='')return String(a.stand).toUpperCase().startsWith('S')?String(a.stand):`S${a.stand}`;
   return a?.group_key||'대상 미상';
+}
+
+// 교체 요청 승인 카드 (작업 리더·관리자): 요청 내용 + 사유 입력 + 승인/반려
+const fmtAgo = iso => {
+  const t = iso ? new Date(iso).getTime() : NaN;
+  if (!Number.isFinite(t)) return '';
+  const m = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (m < 1) return '방금 요청';
+  if (m < 60) return `${m}분째 대기`;
+  const h = Math.floor(m / 60);
+  return h < 24 ? `${h}시간째 대기` : `${Math.floor(h / 24)}일째 대기`;
+};
+function ApprovalCard({item: a, reason, onReason, onDecide, busy, pending, onOpenAlarm, onOpenStand}) {
+  const stand = a.stand != null && a.stand !== '' ? Number(a.stand) : null;
+  const memo = (a.reason || a.memo || '').trim();
+  const isBusy = key => pending === `${a.action_id}:${key}`;
+  return <article className={`cg-approval d-${a.domain||'none'}`}>
+    <div className="cg-approval-main">
+      <header>
+        <span className={`cg-domain-tag d-${a.domain||'none'}`}>{DOMAIN_LABEL[a.domain]||a.domain||'분야 미상'}</span>
+        <button type="button" className="cg-link-chip" title="경보 상세 열기" onClick={()=>onOpenAlarm(a)}>경보 #{a.alarm_id}</button>
+        {stand!=null&&<button type="button" className="cg-link-chip" title={`S${stand} 스탠드 상세로`} onClick={()=>onOpenStand(stand)}>S{stand}</button>}
+        {a.group_key&&<span className="cg-approval-target">{a.group_key}</span>}
+        <span className="cg-approval-age">{fmtAgo(a.created_at)}</span>
+      </header>
+      <p className="cg-approval-who"><UserCheck size={14} aria-hidden="true"/><b>{a.requested_by||a.username||'요청자 미상'}</b><span>{fmtDate(a.created_at)} 교체 요청</span></p>
+      <blockquote className={memo?'':'empty'}>{memo||'요청 사유가 입력되지 않았습니다.'}</blockquote>
+    </div>
+    <div className="cg-approval-side">
+      <label>
+        <span>승인·반려 사유 <em>(선택)</em></span>
+        <textarea rows={2} maxLength={200} value={reason} onChange={e=>onReason(e.target.value)} placeholder="예: 다음 정기 정비 때 교체" disabled={busy}/>
+      </label>
+      <div className="cg-approval-buttons">
+        <button type="button" className="cg-btn danger" disabled={busy} onClick={()=>onDecide('rejected')}><X size={15} aria-hidden="true"/>{isBusy('rejected')?'처리 중…':'반려'}</button>
+        <button type="button" className="cg-btn primary ok" disabled={busy} onClick={()=>onDecide('approved')}><ShieldCheck size={15} aria-hidden="true"/>{isBusy('approved')?'처리 중…':'승인'}</button>
+      </div>
+    </div>
+  </article>;
 }
 
 // 지금 적용 중인 공유 필터(분야·스탠드·작업롤)를 화면 위에 보여 주고, ×로 하나씩 풀 수 있게 한다
