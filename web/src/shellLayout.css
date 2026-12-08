@@ -12,26 +12,45 @@
 }
 :root[data-theme="light"] .mvp-shell { --cg-bad: #c93a3a; }
 
-/* ---------- 1. 사이드바 고정 (데스크톱) ---------- */
-@media (min-width: 1051px) {
+/* ---------- 1. 사이드바 고정 (데스크톱·창 모드 공통, 폭 721px 이상) ----------
+   사이드바 높이를 "화면 높이 - 헤더"로 고정하고 sticky로 붙여 둔다.
+   본문을 아무리 내려도 사이드바는 그 자리에 있고, 메뉴 전체가 한 화면에 들어오도록
+   아래 4번에서 창 높이에 맞춰 간격을 단계적으로 줄인다. */
+@media (min-width: 721px) {
   .mvp-shell .mvp-body {
-    grid-template-columns: 252px minmax(0, 1fr);
+    grid-template-columns: 236px minmax(0, 1fr);
     align-items: start;
   }
   .mvp-shell .mvp-sidebar {
     position: sticky;
     top: var(--cg-header-h);
-    min-height: calc(100dvh - var(--cg-header-h));
+    height: calc(100vh - var(--cg-header-h));
+    height: calc(100dvh - var(--cg-header-h));
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    overflow-y: auto;            /* 아주 작은 창에서만 쓰이는 마지막 안전장치 */
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    padding-bottom: 0;
+    scrollbar-width: thin;
+    scrollbar-color: #7cc4ff33 transparent;
   }
+  .mvp-shell .mvp-sidebar > * { flex-shrink: 0; }
+  .mvp-shell .mvp-sidebar::-webkit-scrollbar { width: 6px; }
+  .mvp-shell .mvp-sidebar::-webkit-scrollbar-thumb { background: #7cc4ff33; border-radius: 6px; }
+  .mvp-shell .mvp-sidebar::-webkit-scrollbar-track { background: transparent; }
 }
 
-.mvp-shell .mvp-sidebar > button { white-space: nowrap; }
+.mvp-shell .mvp-sidebar > button { white-space: nowrap; min-height: 0; }
 .mvp-shell .mvp-sidebar > button em { flex: none; white-space: nowrap; }
 
 /* ---------- 2. 사이드바 하단 상태 카드 ---------- */
 .cg-side-status {
   margin-top: auto;
-  position: static;
+  position: sticky;
+  bottom: 0;
   display: grid;
   gap: 8px;
   padding: 14px 0 14px;
@@ -97,16 +116,6 @@
   font-size: 10.5px; color: var(--mvp-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
-/* 세로가 낮은 화면: 서버 상태는 요약 한 줄만 보이고, 마우스를 올리면 펼쳐진다 */
-@media (min-width: 721px) and (max-height: 820px) {
-  .cg-ss-card:not(.cg-ss-user) > header { margin-bottom: 0; }
-  .cg-ss-card:not(.cg-ss-user) :is(ul, .cg-ss-foot) { display: none; }
-  .cg-ss-card:not(.cg-ss-user):is(:hover, :focus-within) > header { margin-bottom: 9px; }
-  .cg-ss-card:not(.cg-ss-user):is(:hover, :focus-within) ul { display: grid; }
-  .cg-ss-card:not(.cg-ss-user):is(:hover, :focus-within) .cg-ss-foot { display: block; }
-  .cg-ss-me small.cg-ss-since { display: none; }
-}
-
 /* 좁은 화면(사이드바가 가로 탭이 됨)에서는 상태 카드를 숨긴다 */
 @media (max-width: 720px) { .cg-side-status { display: none; } }
 
@@ -150,33 +159,55 @@ html:has(.mvp-shell) { scrollbar-width: thin; scrollbar-color: #7cc4ff33 transpa
 /* 텍스트 선택 색 */
 .mvp-shell ::selection { background: #7cc4ff40; }
 
+/* ---------- 4. 창 높이에 맞춰 사이드바를 단계적으로 압축 ----------
+   메뉴(최대 12개) + 구분 제목 4개 + 하단 카드가 스크롤 없이 한 화면에 들어오게 한다. */
 
-/* Split windows and short desktop viewports use as many rows as the tabs need. */
-@media (max-width: 1050px), (max-height: 700px) {
-  .mvp-shell .mvp-body { display: block; }
-  .mvp-shell .mvp-sidebar {
-    display: flex;
-    flex-flow: row wrap;
-    align-items: center;
-    position: static;
-    min-height: 0;
-    overflow: visible;
-    padding: 8px 12px;
-    gap: 4px;
-    border-right: 0;
-    border-bottom: 1px solid var(--cg-glass-border);
-  }
-  .mvp-shell .mvp-sidebar > button {
-    flex: none;
-    min-height: 36px;
-    padding: 6px 9px;
-    gap: 6px;
-  }
-  .mvp-shell .mvp-side-label { display: none; }
-  .mvp-shell .cg-side-status {
-    flex-basis: 100%;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    margin: 0;
-    padding: 4px 0 0;
-  }
+/* 높이 900px 이하: 메뉴 간격을 줄이고, 서버 상태 카드는 요약 한 줄 (마우스를 올리면 펼침) */
+@media (min-width: 721px) and (max-height: 900px) {
+  .mvp-shell .mvp-sidebar { padding-top: 10px; gap: 1px; }
+  .mvp-shell .mvp-sidebar > button { padding: 7px 12px; }
+  .mvp-shell .mvp-side-label { padding: 9px 12px 3px; }
+  .cg-side-status { padding: 10px 0; gap: 6px; }
+  .cg-ss-card { padding: 9px 11px 8px; }
+  .cg-ss-card:not(.cg-ss-user) > header { margin-bottom: 0; }
+  .cg-ss-card:not(.cg-ss-user) :is(ul, .cg-ss-foot) { display: none; }
+  .cg-ss-card:not(.cg-ss-user):is(:hover, :focus-within) > header { margin-bottom: 8px; }
+  .cg-ss-card:not(.cg-ss-user):is(:hover, :focus-within) ul { display: grid; }
+  .cg-ss-card:not(.cg-ss-user):is(:hover, :focus-within) .cg-ss-foot { display: block; }
+  .cg-ss-me small.cg-ss-since { display: none; }
+}
+
+/* 높이 760px 이하: 메뉴 한 줄 높이를 더 줄이고, 접속자 카드는 이름만 */
+@media (min-width: 721px) and (max-height: 760px) {
+  .mvp-shell .mvp-sidebar { padding-top: 6px; }
+  .mvp-shell .mvp-sidebar > button { padding: 5px 12px; font-size: 12.5px; }
+  .mvp-shell .mvp-sidebar > button svg { width: 15px; height: 15px; }
+  .mvp-shell .mvp-side-label { padding: 7px 12px 2px; font-size: 9.5px; }
+  .cg-ss-avatar { width: 28px; height: 28px; font-size: 12px; border-radius: 8px; }
+  .cg-ss-me small { display: none; }
+}
+
+/* 높이 640px 이하: 구분 제목을 얇은 선으로 바꾸고, 두 카드를 얇게 줄인다 */
+@media (min-width: 721px) and (max-height: 640px) {
+  .mvp-shell .mvp-side-label { font-size: 0; padding: 0; margin: 5px 12px; height: 1px; background: var(--cg-glass-border); }
+  .mvp-shell .mvp-sidebar > button { padding: 4px 12px; }
+  .cg-side-status { gap: 4px; padding: 6px 0; }
+  .cg-ss-card { padding: 6px 8px; border-radius: 10px; }
+  .cg-ss-me { gap: 6px; }
+  .cg-ss-me b { font-size: 12px; }
+  .cg-ss-avatar { width: 22px; height: 22px; font-size: 11px; border-radius: 6px; }
+  .cg-ss-card:not(.cg-ss-user) > header > span { display: none; }
+  .cg-ss-card:not(.cg-ss-user) > header { justify-content: flex-start; }
+  .cg-ss-card:not(.cg-ss-user) > header > em { font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (min-width: 721px) and (max-height: 560px) {
+  .mvp-shell .mvp-sidebar > button { padding: 3px 12px; }
+  .mvp-shell .mvp-side-label { margin: 3px 12px; }
+}
+
+/* 폭이 좁은 창(721~1050px)에서는 사이드바 폭만 조금 줄인다 (세로 배치는 유지) */
+@media (min-width: 721px) and (max-width: 1050px) {
+  .mvp-shell .mvp-body { grid-template-columns: 208px minmax(0, 1fr); }
+  .mvp-shell .mvp-sidebar { padding-left: 10px; padding-right: 10px; }
+  .mvp-shell .mvp-sidebar > button { padding-left: 10px; padding-right: 10px; }
 }
