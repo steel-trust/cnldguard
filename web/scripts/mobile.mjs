@@ -5,6 +5,7 @@
 //   npm run mobile:usb                            USB 모드 (http://localhost:5173, adb reverse 필요)
 //   npm run mobile:show                           현재 앱(android)에 들어간 주소 확인
 //   npm run mobile:apk                            디버그 APK 빌드
+//   npm run mobile:release                        서명된 릴리스 APK 빌드 (android/keystore.properties 필요)
 //
 // capacitor.config.json(git 에 올라가는 파일)은 바꾸지 않는다.
 // 주소는 android/ 안의 앱 설정에만 들어가므로 개인 IP 가 커밋되지 않는다.
@@ -72,7 +73,24 @@ switch (cmd) {
     console.log('설치: adb install -r android/app/build/outputs/apk/debug/app-debug.apk\n');
     break;
   }
+  case 'release': {
+    if (!existsSync(resolve(root, 'android/keystore.properties'))) {
+      fail('android/keystore.properties 가 없습니다. android/keystore.properties.example 을 복사해 서명 정보를 채우세요.');
+    }
+    const c = existsSync(appConfigPath) ? JSON.parse(readFileSync(appConfigPath, 'utf8')) : {};
+    const url = c.server?.url || '';
+    if (!url.startsWith('https://')) {
+      fail(`앱 주소가 https 가 아닙니다 (현재: ${url || '없음'}). 먼저 npm run mobile:url -- https://<도메인> 을 실행하세요.`);
+    }
+    const gradlew = process.platform === 'win32' ? 'gradlew.bat' : './gradlew';
+    const r = spawnSync(`${gradlew} assembleRelease`, { cwd: resolve(root, 'android'), stdio: 'inherit', shell: true });
+    if (r.status !== 0) fail('릴리스 빌드 실패 (위 로그 확인). 서명 비밀번호·storeFile 경로를 확인하세요.');
+    console.log(`\n[OK] 릴리스 APK (앱 주소: ${url}): android/app/build/outputs/apk/release/app-release.apk`);
+    console.log('설치: adb install -r android/app/build/outputs/apk/release/app-release.apk');
+    console.log('배포 전 android/app/build.gradle 의 versionCode 를 올렸는지 확인하세요.\n');
+    break;
+  }
   default:
-    console.log('사용법: node scripts/mobile.mjs <url <주소> | usb | show | apk>');
+    console.log('사용법: node scripts/mobile.mjs <url <주소> | usb | show | apk | release>');
     process.exit(cmd ? 1 : 0);
 }

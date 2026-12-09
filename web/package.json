@@ -12,7 +12,8 @@
     "mobile:show": "node scripts/mobile.mjs show",
     "mobile:forward": "adb reverse tcp:5173 tcp:5173",
     "mobile:open": "npx cap open android",
-    "mobile:apk": "node scripts/mobile.mjs apk"
+    "mobile:apk": "node scripts/mobile.mjs apk",
+    "mobile:release": "node scripts/mobile.mjs release"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.2",
