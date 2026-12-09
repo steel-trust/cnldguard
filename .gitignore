@@ -18,6 +18,8 @@ models/
 *.onnx
 *.joblib
 *.mp4
+# 대시보드 카메라 시뮬레이션 영상은 화면에 필요해 커밋한다 (cam/surface/make_cr7_inspection_video.py로 생성)
+!web/public/media/*.mp4
 mlruns/
 mlartifacts/
 
@@ -42,3 +44,6 @@ web/ios/
 # 내 PC에서만 쓰는 설정 (예: 포트 바꾸기)
 docker-compose.override.yml
 web/android/.idea/
+
+# 적용 스크립트가 만든 백업
+_backup_*/

@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Activity, AlertTriangle, BarChart3, Bell, ClipboardList, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, KeyRound, LogOut, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
+import {Activity, AlertTriangle, ArrowRight, BarChart3, Bell, Check, ClipboardList, Clock3, MessageSquareText, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
 import { useAlarmSound } from './useAlarmSound.js';
 import ReportsPanel from './ReportsPanel.jsx';
 import {AccountsPanel, ApprovalHistory, DemoScenarios, HandoverPanel, LifecycleTimeline, MethodCompare, SettingsPanel} from './ExtraPanels.jsx';
@@ -13,6 +13,17 @@ import './shellLayout.css';
 
 const API = '/api';
 const CAM_HLS_DEFAULT = '/cam/index.m3u8';
+// 카메라 API(/api/camera/status)가 없는 서버에서는 CR7-DET로 만든 표면검사 시뮬레이션 영상을 보여 준다
+// (cam/surface/make_cr7_inspection_video.py 로 생성 → web/public/media/)
+const SIM_CAM_URL = '/media/cam01_surface.mp4';
+const SIM_CAM_EVENTS_URL = '/media/cam01_surface_events.json';
+let simCamEventsPromise = null;
+const loadSimCamEvents = () => {
+  if (!simCamEventsPromise) simCamEventsPromise = fetch(SIM_CAM_EVENTS_URL, {cache: 'force-cache'})
+    .then(r => (r.ok ? r.json() : null)).catch(() => null);
+  return simCamEventsPromise;
+};
+const fmtClock = t => `${String(Math.floor(t / 60)).padStart(2, '0')}:${(t % 60).toFixed(1).padStart(4, '0')}`;
 const DOMAIN_LABEL = {workroll:'작업롤', bearing:'베어링', electrical:'전기', reduction:'압하'};
 const DECISION_LABEL = {normal:'정상', watch:'관찰', inspect:'점검', hold:'판정 보류 (신규 제품)'};
 const STATUS_LABEL = {open:'미확인', acknowledged:'확인 완료', in_progress:'조치 중', done:'조치 완료'};
@@ -49,13 +60,47 @@ const DEMO_ACCOUNTS = [
   {id:'bearing01', role:'engineer', domain:'bearing', label:'베어링 담당 (기계정비)', group:'분야 담당'},
   {id:'electrical01', role:'engineer', domain:'electrical', label:'전기 담당 (전기정비)', group:'분야 담당'},
   {id:'reduction01', role:'engineer', domain:'reduction', label:'압하 담당 (공정기술)', group:'분야 담당'},
-  {id:'workroll_lead01', role:'lead', domain:'workroll', label:'작업롤 반장 (교체 승인)', group:'분야 반장'},
-  {id:'bearing_lead01', role:'lead', domain:'bearing', label:'베어링 반장 (교체 승인)', group:'분야 반장'},
-  {id:'electrical_lead01', role:'lead', domain:'electrical', label:'전기 반장 (교체 승인)', group:'분야 반장'},
-  {id:'reduction_lead01', role:'lead', domain:'reduction', label:'압하 반장 (교체 승인)', group:'분야 반장'},
-  {id:'manager01', role:'manager', domain:null, label:'공장 관리자 (전체 조회·승인)', group:'운전·관리'},
+  {id:'workroll_lead', role:'lead', domain:'workroll', label:'작업롤 반장 (교체 승인)', group:'분야 반장'},
+  {id:'bearing_lead', role:'lead', domain:'bearing', label:'베어링 반장 (교체 승인)', group:'분야 반장'},
+  {id:'electrical_lead', role:'lead', domain:'electrical', label:'전기 반장 (교체 승인)', group:'분야 반장'},
+  {id:'reduction_lead', role:'lead', domain:'reduction', label:'압하 반장 (교체 승인)', group:'분야 반장'},
+  {id:'manager01', role:'manager', domain:null, label:'공장 관리자 (전체 조회·승인 현황)', group:'운전·관리'},
   {id:'admin01', role:'admin', domain:null, label:'시스템 관리자 (계정·재생)', group:'운전·관리'},
 ];
+
+// 로그인 화면 '계정 빠른 선택': 서버의 실제 계정 목록(/api/auth/accounts)으로 만든다.
+// 관리자가 아이디·역할·분야를 바꾸거나 계정을 추가·중지하면 그대로 반영된다. 서버가 목록을 주지 않으면 위 고정 목록을 쓴다.
+const ACCOUNT_GROUP = {operator:'운전·관리', manager:'운전·관리', admin:'운전·관리', viewer:'운전·관리', engineer:'분야 담당', lead:'분야 반장'};
+const GROUP_ORDER = ['운전·관리','분야 담당','분야 반장'];
+function accountLabel(role, domains) {
+  const list = (domains||[]).includes('all') ? [] : (domains||[]).filter(d => d in DOMAIN_LABEL);
+  const names = list.map(d => DOMAIN_LABEL[d]).join('·');
+  switch (role) {
+    case 'operator': return '운전원 (전 분야 1차 확인)';
+    case 'engineer': return names ? `${names} 담당` : '분야 담당 (전 분야)';
+    case 'lead': return names ? `${names} 반장 (교체 승인)` : '분야 반장 (전 분야 교체 승인)';
+    case 'manager': return '공장 관리자 (전체 조회·승인 현황)';
+    case 'admin': return '시스템 관리자 (계정·재생)';
+    case 'viewer': return '조회 전용';
+    default: return ROLE_LABEL[role] || role;
+  }
+}
+function toQuickAccounts(items) {
+  return items.map(u => {
+    const domains = Array.isArray(u.domains) ? u.domains : [];
+    const known = DEMO_ACCOUNTS.find(a => a.id === u.username && a.role === u.role &&
+      (a.domain ? domains.length === 1 && domains[0] === a.domain : domains.includes('all')));
+    return {id: u.username, role: u.role, domain: domains.length === 1 && domains[0] !== 'all' ? domains[0] : null,
+            label: known ? known.label : accountLabel(u.role, domains), group: ACCOUNT_GROUP[u.role] || '운전·관리'};
+  });
+}
+// 계정 빠른 선택 정렬: 위 탭 순서(운전·관리 → 분야 담당 → 분야 반장), 같은 탭 안에서는 아이디 순
+// (영문 a→z 먼저, 한글 아이디는 그 뒤 가나다 순, 숫자는 크기 순: user2 → user10, 대소문자 구분 없음)
+const isHangulId = id => /^[\uac00-\ud7a3\u3131-\u318e]/.test(id);
+const sortQuickAccounts = list => [...list].sort((a, b) =>
+  GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group)
+  || Number(isHangulId(a.id)) - Number(isHangulId(b.id))
+  || a.id.localeCompare(b.id, 'ko', {numeric: true, sensitivity: 'base'}));
 
 async function api(path, options={}) {
   const {headers: suppliedHeaders, ...requestOptions} = options;
@@ -129,11 +174,14 @@ const canAct = user => hasPermission(
   ['operator','engineer','lead','manager','admin'].includes(user?.role)
 );
 
+// 교체 요청 승인·반려는 DB 규칙(db/05_logic.sql ④)상 '같은 분야를 맡은 반장(lead)'만 할 수 있다.
+// 공장 관리자는 승인 대기·이력을 볼 수만 있다 (버튼을 보여 주면 누를 때마다 서버가 거부함).
 const canApprove = user => hasPermission(
   user,
   'replacement:approve',
-  ['lead','manager'].includes(user?.role)
+  user?.role === 'lead'
 );
+const canViewApprovals = user => canApprove(user) || user?.role === 'manager';
 
 const canManageUsers = user => hasPermission(
   user,
@@ -178,7 +226,7 @@ function ThemeButton({theme, onClick}) {
   </button>;
 }
 
-function Login({onLogin, theme, onTheme}) {
+function Login({onLogin, theme, onTheme, notice}) {
   const [username,setUsername]=useState(()=>{
     try{return localStorage.getItem(REMEMBER_USER_KEY)||'';}catch{return '';}
   });
@@ -189,18 +237,27 @@ function Login({onLogin, theme, onTheme}) {
   const [showPassword,setShowPassword]=useState(false);
   const [capsLockOn,setCapsLockOn]=useState(false);
   const [selectedGroup,setSelectedGroup]=useState('전체');
+  const [quickAccounts,setQuickAccounts]=useState(()=>sortQuickAccounts(DEMO_ACCOUNTS));
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const passwordInputRef=useRef(null);
 
+  useEffect(()=>{
+    const controller=new AbortController();
+    api('/auth/accounts',{signal:controller.signal})
+      .then(v=>{if(Array.isArray(v?.items)&&v.items.length)setQuickAccounts(sortQuickAccounts(toQuickAccounts(v.items)));})
+      .catch(()=>{/* 목록을 주지 않는 서버(LOGIN_ACCOUNT_LIST=off 또는 이전 버전)면 고정 목록 유지 */});
+    return()=>controller.abort();
+  },[]);
+
   const filteredDemoAccounts=useMemo(
-    ()=>selectedGroup==='전체'?DEMO_ACCOUNTS:DEMO_ACCOUNTS.filter(acc=>acc.group===selectedGroup),
-    [selectedGroup]
+    ()=>selectedGroup==='전체'?quickAccounts:quickAccounts.filter(acc=>acc.group===selectedGroup),
+    [selectedGroup,quickAccounts]
   );
 
   const selectedAccountMeta=useMemo(
-    ()=>DEMO_ACCOUNTS.find(acc=>acc.id===username.trim())||null,
-    [username]
+    ()=>quickAccounts.find(acc=>acc.id===username.trim())||null,
+    [username,quickAccounts]
   );
 
   function selectDemoAccount(acc) {
@@ -303,6 +360,7 @@ function Login({onLogin, theme, onTheme}) {
           </label>
         </div>
 
+        {notice&&!error&&<div className="mvp-warn-inline" role="status">{notice}</div>}
         {error&&<div className="mvp-error" role="alert">{error}</div>}
         <button className="mvp-primary" disabled={busy}>{busy?'서버 인증 중…':'대시보드 접속'}</button>
       </form>
@@ -348,14 +406,25 @@ function Login({onLogin, theme, onTheme}) {
 
 function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded=false}) {
   const videoRef = useRef(null);
+  const simulated = Boolean(cameraStatus?.simulated);
   const [streamUrl, setStreamUrl] = useState(()=>cameraStatus?.hls_url || cameraStatus?.stream_url || CAM_HLS_DEFAULT);
   const [playerError, setPlayerError] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
+  const [simInfo, setSimInfo] = useState(null);
+  const [videoTime, setVideoTime] = useState(0);
 
   useEffect(()=>{
     const nextUrl = cameraStatus?.hls_url || cameraStatus?.stream_url;
     if (nextUrl) setStreamUrl(nextUrl);
   },[cameraStatus?.hls_url, cameraStatus?.stream_url]);
+
+  // 시뮬레이션 영상의 결함 이벤트(검사선 통과 시각) — 영상 재생 위치에 맞춰 '최근 감지 결함'을 보여 준다
+  useEffect(()=>{
+    if (!simulated) return undefined;
+    let live = true;
+    loadSimCamEvents().then(v => { if (live) setSimInfo(v); });
+    return () => { live = false; };
+  },[simulated]);
 
   const stateKey = normalizeCameraState(cameraStatus);
   const meta = CAMERA_STATE_META[stateKey] || CAMERA_STATE_META.no_signal;
@@ -365,58 +434,89 @@ function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded
     if (!videoEl || !streamUrl) return undefined;
     setPlayerError('');
     let cancelled = false;
-
-    const handleNativeError = () => {
-      if (!cancelled) {
-        setPlayerError('영상 스트림 대기 중');
-      }
-    };
-
-    if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
-      videoEl.src = streamUrl;
-      videoEl.addEventListener('error', handleNativeError);
-      videoEl.play().catch(()=>{});
-      return () => {
-        cancelled = true;
-        videoEl.removeEventListener('error', handleNativeError);
-      };
-    }
-
-    // Fallback: attach URL directly if browser or proxy handles HLS/MP4
+    const handleNativeError = () => { if (!cancelled) setPlayerError(simulated ? '시뮬레이션 영상 파일을 찾지 못했습니다' : '영상 스트림 대기 중'); };
+    const onTime = () => setVideoTime(videoEl.currentTime || 0);
+    // 정지 상태로 열면 첫 프레임이 안 그려져 검은 화면이 되므로, 살짝 넘겨 한 장을 보여 준다
+    const onLoaded = () => { if (simulated && videoEl.paused && videoEl.currentTime === 0) videoEl.currentTime = 0.05; };
+    videoEl.addEventListener('loadeddata', onLoaded);
+    videoEl.loop = simulated;
     videoEl.src = streamUrl;
     videoEl.addEventListener('error', handleNativeError);
-    videoEl.play().catch(()=>{});
+    videoEl.addEventListener('timeupdate', onTime);
+    if (!simulated || stateKey === 'running') videoEl.play().catch(()=>{});
+    else if (videoEl.readyState >= 2) onLoaded();
     return () => {
       cancelled = true;
       videoEl.removeEventListener('error', handleNativeError);
+      videoEl.removeEventListener('timeupdate', onTime);
+      videoEl.removeEventListener('loadeddata', onLoaded);
     };
-  },[streamUrl, reloadTick]);
+  },[streamUrl, reloadTick, simulated]);
+
+  // 시뮬레이션: 공통 재생이 돌면 영상도 돌고, 멈추면 영상도 멈춘다 (가동/정지 상태와 일치)
+  useEffect(()=>{
+    const videoEl = videoRef.current;
+    if (!simulated || !videoEl) return;
+    if (stateKey === 'running') videoEl.play().catch(()=>{});
+    else videoEl.pause();
+  },[simulated, stateKey]);
+
+  const simEvents = simInfo?.events || [];
+  const passed = simEvents.filter(e => e.t <= videoTime);
+  const recent = passed.slice(-5).reverse();
+  const lastEvent = passed[passed.length - 1] || null;
+  const colorOf = id => simInfo?.classes?.find(c => c.id === id)?.color || 'var(--mvp-accent)';
 
   const badge = <span className={`mvp-cam-badge ${meta.badgeClass}`}>
     {stateKey==='running'?<Video size={13}/>:<VideoOff size={13}/>}
     {meta.label}
   </span>;
-  const body = <div className="mvp-camera-body">
+  const simBadge = simulated && <span className="cg-sim-badge" title="실제 카메라 대신 CR7-DET 사진·라벨로 만든 영상입니다">시뮬레이션</span>;
+  const body = <div className={'mvp-camera-body'+(simulated?' cg-cam-sim':'')}>
       <div className="mvp-camera-viewport">
         <video
           ref={videoRef}
           muted
-          autoPlay
+          autoPlay={!simulated}
           playsInline
-          controls={!compact&&!embedded}
+          loop={simulated}
+          preload="auto"
+          controls={!compact&&!embedded&&!simulated}
           poster={LOGO_FULL}
         />
-        <div className="mvp-camera-hud">
+        {!simulated&&<div className="mvp-camera-hud">
           <span>CAM-01 · 5-STAND TCM LINE</span>
           <span>{meta.label}</span>
-        </div>
+        </div>}
+        {simulated&&stateKey!=='running'&&!playerError&&<div className="cg-cam-paused"><CirclePause size={16} aria-hidden="true"/>라인 정지 · 공통 재생이 멈춰 있습니다</div>}
         {playerError&&<div className="mvp-camera-overlay">
           <Camera size={22}/>
           <b>{playerError}</b>
+          {simulated&&<small>web/public/media/cam01_surface.mp4 가 있는지 확인하세요.</small>}
         </div>}
       </div>
 
-      <div className="mvp-camera-meta">
+      {simulated?<div className="mvp-camera-meta">
+        <div>
+          <small>가동 상태 (공통 재생 연동)</small>
+          <b>{meta.label}</b>
+          <span>{stateKey==='running'?'재생 중 · 강판이 검사선을 지나는 중':'재생을 누르면 라인이 다시 움직입니다'}</span>
+        </div>
+        <div>
+          <small>최근 감지 결함 <em className="cg-cam-count">이번 바퀴 {passed.length} / {simEvents.length}건</em></small>
+          {recent.length?<ul className="cg-cam-events">
+            {recent.map((e,i)=><li key={`${e.t}-${i}`} className={i===0&&lastEvent&&videoTime-lastEvent.t<2?'fresh':''}>
+              <i style={{background:colorOf(e.cls)}} aria-hidden="true"/>
+              <b>{e.cls_ko}</b>
+              <span>{fmtClock(e.t)}{e.boxes>1?` · ${e.boxes}곳`:''}</span>
+            </li>)}
+          </ul>:<span>아직 검사선을 지난 결함이 없습니다.</span>}
+        </div>
+        {!embedded&&<div>
+          <small>영상 출처</small>
+          <span>CR7-DET 냉연 강판 표면 결함 사진·라벨로 만든 시뮬레이션입니다. 상자는 데이터셋 라벨이며 모델 판정이 아닙니다.</span>
+        </div>}
+      </div>:<div className="mvp-camera-meta">
         <div>
           <small>가동 감지 판정 (OpenCV)</small>
           <b>{meta.label}</b>
@@ -430,16 +530,18 @@ function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded
           <small>최근 상태 변경 시각</small>
           <b>{fmtDate(cameraStatus?.updated_at || cameraStatus?.changed_at)}</b>
         </div>
-      </div>
+      </div>}
     </div>;
 
+  const title = simulated ? 'CAM-01 · S5 출측 표면검사' : '설비 카메라 · CAM-01';
   if (embedded) return <div className="mvp-camera-embedded">
     <div className="mvp-camera-embedded-bar">
-      <span className="mvp-camera-embedded-title"><Camera size={15} aria-hidden="true"/> 설비 카메라 · CAM-01</span>
+      <span className="mvp-camera-embedded-title"><Camera size={15} aria-hidden="true"/> {title}</span>
       <div className="mvp-camera-badges">
+        {simBadge}
         {badge}
-        <button type="button" className="mvp-text-btn" onClick={()=>setReloadTick(t=>t+1)}>영상 재연결</button>
-        {onOpenFull&&<button type="button" className="mvp-text-btn" onClick={onOpenFull}>확대 보기 →</button>}
+        <button type="button" className="cg-btn sm icon" onClick={()=>setReloadTick(t=>t+1)} aria-label="영상 재연결" title="영상 재연결"><RefreshCw size={15} aria-hidden="true"/></button>
+        {onOpenFull&&<button type="button" className="cg-btn sm icon" onClick={onOpenFull} aria-label="카메라 화면 크게 보기" title="크게 보기"><Maximize2 size={15} aria-hidden="true"/></button>}
       </div>
     </div>
     {body}
@@ -448,13 +550,14 @@ function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded
   return <section className={`mvp-panel mvp-camera-panel ${compact?'compact':''}`}>
     <div className="mvp-panel-head">
       <div>
-        <span className="mvp-eyebrow">EQUIPMENT CAMERA · LIVE MONITORING</span>
-        <h2>설비 카메라 실시간 보기 및 가동 감지</h2>
+        <span className="mvp-eyebrow">{simulated?'SURFACE INSPECTION CAMERA · SIMULATION':'EQUIPMENT CAMERA · LIVE MONITORING'}</span>
+        <h2>{simulated?'출측 표면검사 카메라 (S5 이후)':'설비 카메라 실시간 보기 및 가동 감지'}</h2>
       </div>
       <div className="mvp-camera-badges">
+        {simBadge}
         {badge}
-        <button type="button" className="mvp-text-btn" onClick={()=>setReloadTick(t=>t+1)}>영상 재연결</button>
-        {compact&&onOpenFull&&<button type="button" className="mvp-text-btn" onClick={onOpenFull}>확대 보기 →</button>}
+        <button type="button" className="cg-btn sm" onClick={()=>setReloadTick(t=>t+1)}><RefreshCw size={14} aria-hidden="true"/>영상 재연결</button>
+        {compact&&onOpenFull&&<button type="button" className="cg-btn sm" onClick={onOpenFull}><Maximize2 size={14} aria-hidden="true"/>확대 보기</button>}
       </div>
     </div>
 
@@ -462,7 +565,7 @@ function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded
   </section>;
 }
 
-function AlarmDetail({alarm,onClose}) {
+function AlarmDetail({alarm,onClose,onNavigate}) {
   const [detail,setDetail]=useState(null);
   const [judgment,setJudgment]=useState(null);
   const [busy,setBusy]=useState(true);
@@ -524,6 +627,7 @@ function AlarmDetail({alarm,onClose}) {
           {alarmData?.roll&&<div><small>장착 후 코일</small><b>{fmtNum(alarmData.roll.coils_since_install)}</b></div>}
           {rulOf(alarmData)!=null&&<div><small>남은 코일 수 (RUL)</small><b>{fmtNum(rulOf(alarmData))}코일</b></div>}
         </div>
+        {onNavigate&&<AlarmRelatedLinks alarm={alarmData} rowNum={alarmRowNum(judgmentData,latest,first)} onNavigate={onNavigate}/>}
         {trend.length>0&&<section className="mvp-subpanel">
           <h3>경보 판정 추이 <small className="mvp-muted">({trend.length}개 관측)</small></h3>
           <div style={{width:'100%',overflow:'hidden'}}>
@@ -635,7 +739,27 @@ function MiniTrend({trend}) {
     </div>
   </div>;
 }
-function StandSidePanel({stand,alarms,user,connected,onClose,onOpenAlarm,onOpenStandPage,onActed}) {
+function alarmRowNum(judgmentData,latest,first){
+  const v=judgmentData?.row_num??latest?.row_num??first?.row_num;
+  return v==null||v===''?null:Number(v);
+}
+
+// 경보 상세 → 관련 화면 바로가기. 모두 화면 이동만 하고 서버 상태는 바꾸지 않는다.
+function AlarmRelatedLinks({alarm,rowNum,onNavigate}) {
+  const stand=alarm?.stand!=null&&alarm.stand!==''?Number(alarm.stand):null;
+  const rollId=alarm?.roll?.roll_id??null;
+  const domain=alarm?.domain||null;
+  return <nav className="cg-related" aria-label="관련 화면 바로가기">
+    <span className="cg-related-label">관련 화면</span>
+    {stand!=null&&<button type="button" onClick={()=>onNavigate('stand',{stand})}><Wrench size={14} aria-hidden="true"/>S{stand} 스탠드 상세</button>}
+    {rollId!=null&&<button type="button" onClick={()=>onNavigate('roll',{roll:rollId,stand})}><Database size={14} aria-hidden="true"/>작업롤 {rollId} 현황</button>}
+    {domain&&<button type="button" onClick={()=>onNavigate('alarms',{domain,stand})}><AlertTriangle size={14} aria-hidden="true"/>같은 {DOMAIN_LABEL[domain]||domain}{stand!=null?` · S${stand}`:''} 경보 목록</button>}
+    {domain&&<button type="button" onClick={()=>onNavigate('reports',{domain,stand})}><BarChart3 size={14} aria-hidden="true"/>분석 리포트에서 보기</button>}
+    {rowNum!=null&&<button type="button" onClick={()=>onNavigate('replay',{row:rowNum})} title="재생 패널의 이동 칸에 이 Row를 넣어 둡니다. 실제 이동은 재생 패널에서 직접 누르세요."><CirclePlay size={14} aria-hidden="true"/>Row {fmtNum(rowNum)} 재생 위치로</button>}
+  </nav>;
+}
+
+function StandSidePanel({stand,alarms,user,connected,onClose,onOpenAlarm,onOpenStandPage,onOpenAlarms,onActed}) {
   const [trend,setTrend]=useState(null);
   const [trendError,setTrendError]=useState('');
   const [busyKey,setBusyKey]=useState('');
@@ -723,9 +847,18 @@ function StandSidePanel({stand,alarms,user,connected,onClose,onOpenAlarm,onOpenS
           </ul>}
         </section>
       </div>
-      <footer>
-        <button type="button" className="mvp-small-primary" disabled={!latest} onClick={()=>latest&&onOpenAlarm(latest)}>최근 경보 상세 열기</button>
-        <button type="button" className="mvp-text-btn" onClick={onOpenStandPage}>스탠드 상세 페이지 →</button>
+      <footer className="cg-drawer-foot">
+        {latest&&<button type="button" className="cg-drawer-primary" onClick={()=>onOpenAlarm(latest)}>
+          <AlertTriangle size={16} aria-hidden="true"/><span>최근 경보 상세 열기</span><small>#{latest.alarm_id}</small>
+        </button>}
+        <div className="cg-drawer-links">
+          {onOpenAlarms&&<button type="button" onClick={onOpenAlarms} title={`${stand.id} 경보만 경보 목록에서 보기`}>
+            <ClipboardList size={15} aria-hidden="true"/><span>경보 목록</span>{alarms.length>0&&<em>{alarms.length}</em>}
+          </button>}
+          <button type="button" onClick={onOpenStandPage} title={`${stand.id} 스탠드 상세 화면으로`}>
+            <Wrench size={15} aria-hidden="true"/><span>스탠드 상세</span>
+          </button>
+        </div>
       </footer>
     </aside>
   </>;
@@ -759,8 +892,12 @@ export default function MvpDashboard() {
   const [nextBefore,setNextBefore]=useState(null);
   const [loadingMore,setLoadingMore]=useState(false);
   const [approvals,setApprovals]=useState([]);
+  const [approvalPending,setApprovalPending]=useState(null);
   const [filterStatus,setFilterStatus]=useState('all');
   const [filterDomain,setFilterDomain]=useState('all');
+  // 화면 전체가 같이 쓰는 스탠드('all' | '1'~'5')·작업롤 필터. 경보·작업롤·분석 리포트 탭에 함께 적용된다.
+  const [filterStand,setFilterStand]=useState('all');
+  const [rollFocus,setRollFocus]=useState(null);
   const [search,setSearch]=useState('');
   const [selectedAlarm,setSelectedAlarm]=useState(null);
   const [standPanelId,setStandPanelId]=useState(null);
@@ -849,6 +986,8 @@ export default function MvpDashboard() {
     setSysNotices([]);setFlash(null);apiErrorRef.current='';
     setUser(null);setReplay(null);setAlarms([]);setApprovals([]);setTab('overview');
   },[setTab]);
+  // 관리자가 계정을 사용 중지했거나 비밀번호를 바꿔 서버가 로그인을 끊은 경우
+  const [loginNotice,setLoginNotice]=useState('');
 
   useEffect(()=>{
     const controller=new AbortController();
@@ -870,6 +1009,8 @@ export default function MvpDashboard() {
     return()=>{live=false;controller.abort();};
   },[]);
 
+  const sessionEndedRef=useRef(()=>{});
+  sessionEndedRef.current=message=>{setLoginNotice(message||'다시 로그인하세요.');logout();};
   const refresh=useCallback(async({signal}={})=>{
     if(!user||signal?.aborted||refreshInFlight.current)return;
     refreshInFlight.current=true;
@@ -877,6 +1018,20 @@ export default function MvpDashboard() {
     const alarmQuery=new URLSearchParams({limit:'100'});
     if(filterDomain!=='all')alarmQuery.set('domain',filterDomain);
     if(filterStatus!=='all')alarmQuery.set('status',filterStatus);
+    // 관리자가 내 계정을 바꿨으면(역할·분야·아이디) 화면도 맞춘다. 사용 중지·비밀번호 변경이면 서버가 401 → 로그인 화면으로
+    try{
+      const me=await api('/auth/me',{signal});
+      if(signal?.aborted)return;
+      const changed=me&&(me.username!==user.username||me.role!==user.role||(me.domains||[]).join(',')!==(user.domains||[]).join(','));
+      if(changed){
+        setUser(old=>old&&({...old,...me}));
+        pushNotice('info','관리자가 내 계정 정보를 변경해 화면에 반영했습니다.');
+        return;
+      }
+    }catch(e){
+      if(e.name==='AbortError'||signal?.aborted)return;
+      if(e.status===401){sessionEndedRef.current(e.message);return;}
+    }
     const results=await Promise.allSettled([
       api('/health',{signal}),
       api(`/alarms?${alarmQuery.toString()}`,{signal}),
@@ -914,7 +1069,7 @@ export default function MvpDashboard() {
       setCameraStatus(results[2].value || {state:'no_signal'});
     }else{
       // 카메라 API가 아직 없는 서버(404)이거나 일시 오류여도 경보 화면에는 영향을 주지 않음 → '신호 없음'으로만 표시
-      setCameraStatus({state:'no_signal'});
+      setCameraStatus({state:'no_signal',unavailable:true});
     }
     const coreFailed=results.slice(0,2).find(x=>x.status==='rejected');
     if(coreFailed){
@@ -928,7 +1083,7 @@ export default function MvpDashboard() {
       setLastApiError('');
       setLastApiSuccess(Date.now());
     }
-    if(canApprove(user)){
+    if(canViewApprovals(user)){
       try{
         const p=await api('/approvals/pending',{signal});
         if(!signal?.aborted)setApprovals(Array.isArray(p.items)?p.items:Array.isArray(p.approvals)?p.approvals:[]);
@@ -980,15 +1135,17 @@ export default function MvpDashboard() {
   },[user,refresh]);
 
   useEffect(()=>{
-    if(user&&!canApprove(user)&&tab==='approvals')setTab('overview');
+    if(user&&!canViewApprovals(user)&&tab==='approvals')setTab('overview');
     if(user&&!canViewCamera(user)&&tab==='camera')setTab('overview');
     if(user&&!canManageUsers(user)&&tab==='accounts')setTab('overview');
   },[user,tab,setTab]);
 
   const visibleAlarms=useMemo(()=>alarms.filter(a=>
     (filterDomain==='all'||a.domain===filterDomain) &&
-    (!search||`${a.alarm_id} ${a.group_key||''} ${a.stand||''} ${a.domain||''} ${a.summary?.model_name||''}`.toLowerCase().includes(search.toLowerCase()))
-  ),[alarms,filterDomain,search]);
+    (filterStand==='all'||String(a.stand??'')===filterStand) &&
+    (rollFocus==null||String(a.roll?.roll_id??'')===String(rollFocus)) &&
+    (!search||`${a.alarm_id} ${a.group_key||''} ${a.stand||''} ${a.roll?.roll_id??''} ${a.domain||''} ${a.summary?.model_name||''}`.toLowerCase().includes(search.toLowerCase()))
+  ),[alarms,filterDomain,filterStand,rollFocus,search]);
 
   const domainCounts=useMemo(()=>{
     const counts={workroll:0,bearing:0,electrical:0,reduction:0};
@@ -1015,6 +1172,8 @@ export default function MvpDashboard() {
     }
     return [...byRoll.values()].sort((a,b)=>String(b.latestAt||'').localeCompare(String(a.latestAt||'')));
   },[alarms]);
+  // 작업롤 현황은 공유 스탠드 필터를 따른다 (롤 필터는 거르지 않고 해당 줄을 강조만 함)
+  const visibleRolls=useMemo(()=>filterStand==='all'?workRollReferences:workRollReferences.filter(r=>String(r.stand??'')===filterStand),[workRollReferences,filterStand]);
 
   async function loadMoreAlarms() {
     if(!nextBefore||loadingMore)return;
@@ -1046,13 +1205,20 @@ export default function MvpDashboard() {
     finally{setBusy(false);}
   }
   async function approve(actionId,result) {
-    setBusy(true);
+    setBusy(true);setApprovalPending(`${actionId}:${result}`);
     try{
       await api(`/actions/${actionId}/approval`,{method:'POST',body:JSON.stringify({result,...(approvalReason[actionId]?.trim()?{reason:approvalReason[actionId].trim()}:{})})});
       pushNotice('info',result==='approved'?'교체 요청을 승인했습니다.':'교체 요청을 반려했습니다.');
+      setApprovalReason(old=>{const n={...old};delete n[actionId];return n;});
+      // 3초 주기 조회가 진행 중이면 refresh()가 건너뛰므로, 처리한 요청은 바로 목록에서 뺀다 (다시 눌러 409 나는 것 방지)
+      setApprovals(old=>old.filter(x=>x.action_id!==actionId));
       await refresh();
-    }catch(e){pushNotice('error',`승인 처리 실패: ${e.message}`);}
-    finally{setBusy(false);}
+    }catch(e){
+      pushNotice('error',`승인 처리 실패: ${e.message}`);
+      // 이미 다른 반장이 결정한 요청이면 목록에서 뺀다
+      if(e.code==='duplicate')setApprovals(old=>old.filter(x=>x.action_id!==actionId));
+    }
+    finally{setBusy(false);setApprovalPending(null);}
   }
 
   // 울리는 경보: 새로 감지됐고 아직 '미확인' 상태인 경보. 확인/조치하거나 '경보음 끄기'를 누르면 멈춤
@@ -1099,16 +1265,22 @@ export default function MvpDashboard() {
   },[notifOpen]);
 
   if(authChecking)return <div className="mvp-loading">서버 인증 확인 중…</div>;
-  if(!user)return <Login onLogin={u=>{sound.unlock(u?.username||u?.id||null);setUser(u);if(u?.must_change_password)setTab('settings');}} theme={theme} onTheme={()=>applyTheme(theme==='dark'?'light':'dark')}/>;
+  if(!user)return <Login notice={loginNotice} onLogin={u=>{setLoginNotice('');sound.unlock(u?.username||u?.id||null);setUser(u);if(u?.must_change_password)setTab('settings');}} theme={theme} onTheme={()=>applyTheme(theme==='dark'?'light':'dark')}/>;
 
   const userDomains=domainsFor(user);
   const selectableDomains=userDomains.length?userDomains:Object.keys(DOMAIN_LABEL);
   const alarmCount=alarms.length;
+  // 사이드바 배지는 아직 처리할 경보(조치 완료가 아닌 것)만 센다. 모두 조치 완료면 배지가 사라진다.
+  const pendingAlarmCount=alarms.filter(a=>a.status!=='done').length;
   const row=replay?.row_num??replay?.rowNo??'—';
   const state=replay?.state||'—';
   const isPlaying=['playing','running','play'].includes(String(state).toLowerCase());
-  const camMeta=CAMERA_STATE_META[normalizeCameraState(cameraStatus)]||CAMERA_STATE_META.no_signal;
-  const title=tab==='overview'?'통합 모니터링':tab==='alarms'?'경보 및 조치 이력':tab==='approvals'?'교체 요청 승인':tab==='quality'?'데이터 품질 모니터링':tab==='rolls'?'작업롤 참조 현황':tab==='camera'?'설비 카메라 실시간 보기':tab==='reports'?'분석 산출물':tab==='handover'?'근무 교대 인수인계':tab==='settings'?'알림 설정':tab==='accounts'?'계정 관리':'스탠드별 상세';
+  // 카메라 API가 없으면 시뮬레이션 영상으로 대신하고, 가동/정지는 공통 재생 상태를 따른다
+  const camStatus=cameraStatus?.unavailable
+    ?{state:isPlaying?'running':'stopped',stream_url:SIM_CAM_URL,simulated:true}
+    :cameraStatus;
+  const camMeta=CAMERA_STATE_META[normalizeCameraState(camStatus)]||CAMERA_STATE_META.no_signal;
+  const title=tab==='overview'?'통합 모니터링':tab==='alarms'?'경보 및 조치 이력':tab==='approvals'?'교체 요청 승인':tab==='quality'?'데이터 품질 모니터링':tab==='rolls'?'작업롤 참조 현황':tab==='camera'?'설비 카메라 실시간 보기':tab==='reports'?'분석 리포트':tab==='handover'?'근무 교대 인수인계':tab==='settings'?'알림 설정':tab==='accounts'?'계정 관리':'스탠드별 상세';
 
   const standSummaries=Array.from({length:5},(_,i)=>{
     const id=`S${i+1}`;
@@ -1120,6 +1292,42 @@ export default function MvpDashboard() {
       alarmCount:related.length,activeAlarmCount:activeCount,latestAlarm:latest||null};
   });
   const selectedStandSummary=standSummaries.find(x=>x.id===selectedStand)||standSummaries[0];
+
+  // ---------- 탭 간 이동 ----------
+  // 다른 탭으로 갈 때 분야·스탠드·작업롤 필터를 함께 넘긴다. 열려 있는 경보 상세·스탠드 패널·알림창은 닫는다.
+  const goTo=(nextTab,{domain,stand,roll,status}={})=>{
+    if(domain!==undefined){
+      const d=domain||'all';
+      if(d==='all'||selectableDomains.includes(d))setFilterDomain(d);
+    }
+    if(stand!==undefined){
+      const st=stand==null||stand==='all'?'all':String(stand).replace(/^s/i,'');
+      setFilterStand(st);
+      if(st!=='all')setSelectedStand(`S${st}`);
+    }
+    if(roll!==undefined)setRollFocus(roll==null?null:roll);
+    if(status!==undefined)setFilterStatus(status);
+    setSelectedAlarm(null);setStandPanelId(null);setNotifOpen(false);
+    setTab(nextTab);
+    try{window.scrollTo({top:0,behavior:'smooth'});}catch{window.scrollTo(0,0);}
+  };
+  const openStand=stand=>goTo('stands',{stand});
+  const openRoll=(roll,stand)=>goTo('rolls',{roll,stand:stand??undefined});
+  const openStandAlarms=stand=>goTo('alarms',{stand,roll:null});
+  // 경보 상세의 "관련 화면" 버튼
+  const navigateFromAlarm=(kind,{stand,roll,domain,row}={})=>{
+    if(kind==='stand')return openStand(stand);
+    if(kind==='roll')return openRoll(roll,stand);
+    if(kind==='alarms')return goTo('alarms',{domain,stand:stand??'all',roll:null});
+    if(kind==='reports')return goTo('reports',{domain,stand:stand??'all'});
+    if(kind==='replay'){
+      setSeekRow(String(row));
+      goTo('overview');
+      setTimeout(()=>document.getElementById('mvp-replay-panel')?.scrollIntoView({behavior:'smooth',block:'center'}),120);
+    }
+  };
+  const openAlarmById=a=>setSelectedAlarm(alarms.find(x=>x.alarm_id===a.alarm_id)||a);
+  const kpiLink=fn=>({role:'button',tabIndex:0,className:'cg-kpi-link',onClick:fn,onKeyDown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();fn();}}});
 
   return <div className="mvp-shell">
     <header className="mvp-header">
@@ -1166,13 +1374,14 @@ export default function MvpDashboard() {
             {notifTab==='system'?(!sysNotices.length?<p className="mvp-notif-empty">시스템 알림이 없습니다.</p>:
             <ul className="mvp-notif-list">
               {sysNotices.map(n=><li key={n.id}>
-                <div className={`mvp-notif-item sys ${n.kind}`}>
+                <button type="button" className={`mvp-notif-item sys ${n.kind}`} onClick={()=>goTo('quality')} title="데이터 품질 화면에서 연결 상태 확인">
                   {n.kind==='error'?<AlertTriangle size={16}/>:<Bell size={16}/>}
                   <span className="mvp-notif-body">
                     <b>{n.text}</b>
                     <small>{new Date(n.at).toLocaleTimeString('ko-KR')}{n.count>1?` · ${n.count}회 반복`:''}</small>
                   </span>
-                </div>
+                  <span className="mvp-notif-go">상태</span>
+                </button>
               </li>)}
             </ul>):<>
             {sound.blocked&&sound.enabled&&<div className="mvp-notif-blocked">
@@ -1212,12 +1421,12 @@ export default function MvpDashboard() {
         {canViewCamera(user)&&<button type="button" className={tab==='camera'?'active':''} onClick={()=>setTab('camera')}><Camera/>설비 카메라 <em>{camMeta.label}</em></button>}
         <button type="button" className={tab==='quality'?'active':''} onClick={()=>setTab('quality')}><Activity/>데이터 품질</button>
         <button type="button" className={tab==='rolls'?'active':''} onClick={()=>setTab('rolls')}><Database/>작업롤 참조 현황</button>
-        <button type="button" className={tab==='alarms'?'active':''} onClick={()=>setTab('alarms')}><AlertTriangle/>경보 및 조치 이력 {alarmCount > 0 && <em>{alarmCount}</em>}</button>
+        <button type="button" className={tab==='alarms'?'active':''} onClick={()=>setTab('alarms')}><AlertTriangle/>경보 및 조치 이력 {pendingAlarmCount > 0 && <em title="조치 완료가 아닌 경보">{pendingAlarmCount}</em>}</button>
         <div className="mvp-side-label">ANALYSIS</div>
-        <button type="button" className={tab==='reports'?'active':''} onClick={()=>setTab('reports')}><BarChart3/>분석 산출물</button>
+        <button type="button" className={tab==='reports'?'active':''} onClick={()=>setTab('reports')}><BarChart3/>분석 리포트</button>
         <div className="mvp-side-label">WORKFLOW</div>
         <button type="button" className={tab==='handover'?'active':''} onClick={()=>setTab('handover')}><ClipboardList/>근무 인수인계</button>
-        {canApprove(user)&&<button type="button" className={tab==='approvals'?'active':''} onClick={()=>setTab('approvals')}><ShieldCheck/>교체 요청 승인 <em>{approvals.length}</em></button>}
+        {canViewApprovals(user)&&<button type="button" className={tab==='approvals'?'active':''} onClick={()=>setTab('approvals')}><ShieldCheck/>교체 요청 승인 <em>{approvals.length}</em></button>}
         <div className="mvp-side-label">SETTINGS</div>
         <button type="button" className={tab==='settings'?'active':''} onClick={()=>setTab('settings')}><Settings/>알림 설정</button>
         {canManageUsers(user)&&<button type="button" className={tab==='accounts'?'active':''} onClick={()=>setTab('accounts')}><Users/>계정 관리</button>}
@@ -1232,6 +1441,8 @@ export default function MvpDashboard() {
           isPlaying={isPlaying}
           camLabel={camMeta.label}
           camTone={camMeta.badgeClass}
+          onOpenStatus={()=>goTo('quality')}
+          onOpenAccount={()=>goTo('settings')}
         />
       </aside>
       <main className="mvp-main">
@@ -1245,13 +1456,13 @@ export default function MvpDashboard() {
 
         {tab==='overview'&&<>
           <section className="mvp-kpis">
-            <article><small>API · DB 상태</small><strong>{health?'정상':'확인 중'}</strong><span>{health?.db==='ok'?'DB 연결 정상':health?.db_status||health?.database||'DB 상태 확인'}</span></article>
-            <article><small>재생 상태 · 위치</small><strong>{isPlaying?'재생 중':state==='—'?'—':'일시정지'}</strong><span>Row {fmtNum(row)} / {fmtNum(replay?.last_row)}</span></article>
-            <article><small>설비 카메라 가동 감지</small><strong>{camMeta.label}</strong><span>{camMeta.desc.split(' (')[0]}</span></article>
-            <article><small>조회된 경보 ({filterDomain==='all'?'전체':DOMAIN_LABEL[filterDomain]||filterDomain})</small><strong>{alarmCount.toLocaleString('ko-KR')}</strong><span>현재 필터 기준 · 최신순</span></article>
+            <article {...kpiLink(()=>goTo('quality'))} title="데이터 품질 화면으로"><small>API · DB 상태</small><strong>{health?'정상':'확인 중'}</strong><span>{health?.db==='ok'?'DB 연결 정상':health?.db_status||health?.database||'DB 상태 확인'}</span></article>
+            <article {...kpiLink(()=>document.getElementById('mvp-replay-panel')?.scrollIntoView({behavior:'smooth',block:'center'}))} title="재생 패널로"><small>재생 상태 · 위치</small><strong>{isPlaying?'재생 중':state==='—'?'—':'일시정지'}</strong><span>Row {fmtNum(row)} / {fmtNum(replay?.last_row)}</span></article>
+            <article {...kpiLink(()=>canViewCamera(user)?goTo('camera'):goTo('quality'))} title={canViewCamera(user)?'설비 카메라 화면으로':'데이터 품질 화면으로'}><small>설비 카메라 가동 감지</small><strong>{camMeta.label}</strong><span>{camMeta.desc.split(' (')[0]}</span></article>
+            <article {...kpiLink(()=>goTo('alarms'))} title="경보 및 조치 이력으로"><small>조회된 경보 ({filterDomain==='all'?'전체':DOMAIN_LABEL[filterDomain]||filterDomain})</small><strong>{alarmCount.toLocaleString('ko-KR')}</strong><span>현재 필터 기준 · 최신순</span></article>
           </section>
 
-          <section className="mvp-domain-strip" aria-label="이상 4종 분야별 요약">
+          <section className="mvp-domain-strip" aria-label="이상 4종 분야별 요약" title="누르면 이 분야로 화면 전체를 거릅니다">
             {Object.entries(DOMAIN_LABEL).map(([key,label])=>(
               <button
                 type="button"
@@ -1264,6 +1475,14 @@ export default function MvpDashboard() {
               </button>
             ))}
           </section>
+          {filterDomain!=='all'&&<div className="cg-domain-next" role="status">
+            <span className="cg-filter-chip"><small>분야 필터</small>{DOMAIN_LABEL[filterDomain]||filterDomain}<button type="button" aria-label="분야 필터 해제" title="분야 필터 해제" onClick={()=>setFilterDomain('all')}><X size={12}/></button></span>
+            <span className="cg-domain-next-text">화면 전체가 이 분야 기준으로 바뀌었습니다</span>
+            <div className="cg-domain-next-actions">
+              <button type="button" className="cg-btn sm" onClick={()=>goTo('alarms')}><AlertTriangle size={15} aria-hidden="true"/>{DOMAIN_LABEL[filterDomain]||filterDomain} 경보 목록</button>
+              <button type="button" className="cg-btn sm" onClick={()=>goTo('reports')}><BarChart3 size={15} aria-hidden="true"/>{DOMAIN_LABEL[filterDomain]||filterDomain} 분석 리포트</button>
+            </div>
+          </div>}
 
           <EquipmentMonitorPanel
             view={canViewCamera(user)?equipView:'3d'}
@@ -1271,11 +1490,11 @@ export default function MvpDashboard() {
             showCamera={canViewCamera(user)}
             camMeta={camMeta}
             scene={<StandScene3D stands={standSummaries} selected={selectedStand} onSelect={setSelectedStand} onOpen={setStandPanelId} running={isPlaying} playSpeed={Number(replay?.speed??speed)||1} connected={Boolean(health?.status==='ok'||health?.db==='ok')}/>}
-            camera={<EquipmentCameraPanel cameraStatus={cameraStatus} embedded onOpenFull={()=>setTab('camera')}/>}
+            camera={<EquipmentCameraPanel cameraStatus={camStatus} embedded onOpenFull={()=>setTab('camera')}/>}
             stands={standSummaries}
             selectedStand={selectedStand}
             onSelectStand={setSelectedStand}
-            onOpenStand={()=>setTab('stands')}
+            onOpenStand={()=>openStand(selectedStand.slice(1))}
           />
 
           <ReplayPanel
@@ -1289,25 +1508,38 @@ export default function MvpDashboard() {
             onCommand={(command,extra)=>{if(command==='speed')setSpeed(extra.value);replayCommand(command,extra);}}
           />
           <section className="mvp-panel">
-            <div className="mvp-panel-head"><div><span className="mvp-eyebrow">LATEST ALARMS</span><h2>최근 경보</h2></div><button className="mvp-text-btn" onClick={()=>setTab('alarms')}>전체 경보 보기 →</button></div>
-            <AlarmTable alarms={alarms.slice(0,8)} onDetail={setSelectedAlarm} compact/>
+            <div className="mvp-panel-head"><div><span className="mvp-eyebrow">LATEST ALARMS</span><h2>최근 경보</h2></div><button type="button" className="cg-btn sm" onClick={()=>goTo('alarms',{stand:'all',roll:null})}><AlertTriangle size={14} aria-hidden="true"/>전체 경보 보기<ArrowRight size={14} aria-hidden="true"/></button></div>
+            <AlarmTable alarms={alarms.slice(0,8)} onDetail={setSelectedAlarm} compact onOpenStand={openStand} onOpenRoll={openRoll}/>
           </section>
         </>}
 
-        {tab==='camera'&&canViewCamera(user)&&<EquipmentCameraPanel cameraStatus={cameraStatus}/>}
-        {tab==='reports'&&<ReportsPanel api={api} user={user} replay={replay} labels={REPORT_LABELS}/>}
+        {tab==='camera'&&canViewCamera(user)&&<EquipmentCameraPanel cameraStatus={camStatus}/>}
+        {tab==='reports'&&<>
+          <FilterContext domain={filterDomain} stand={filterStand} onClearDomain={()=>setFilterDomain('all')} onClearStand={()=>setFilterStand('all')} note="분석 리포트은 '데이터 불러오기'를 눌러야 바뀐 필터로 다시 집계됩니다."/>
+          <ReportsPanel api={api} user={user} replay={replay} labels={REPORT_LABELS}
+            domain={filterDomain} onDomainChange={d=>{if(d==='all'||selectableDomains.includes(d))setFilterDomain(d);}}
+            stand={filterStand} onStandChange={setFilterStand}
+            onOpenAlarm={openAlarmById}/>
+        </>}
 
         {tab==='stands'&&<section className="mvp-panel">
-          <div className="mvp-panel-head"><div><span className="mvp-eyebrow">STAND DETAIL</span><h2>{selectedStand} 상세 상태</h2></div><select value={selectedStand} onChange={e=>setSelectedStand(e.target.value)}>{standSummaries.map(x=><option key={x.id} value={x.id}>{x.id}</option>)}</select></div>
+          <div className="mvp-panel-head"><div><span className="mvp-eyebrow">STAND DETAIL</span><h2>{selectedStand} 상세 상태</h2></div><select value={selectedStand} onChange={e=>{setSelectedStand(e.target.value);setFilterStand(e.target.value.slice(1));}}>{standSummaries.map(x=><option key={x.id} value={x.id}>{x.id}</option>)}</select></div>
           <div className="mvp-kpis">
             <article><small>스탠드</small><strong>{selectedStand}</strong><span>5-Stand Tandem Cold Mill</span></article>
-            <article><small>관련 경보</small><strong>{selectedStandSummary?.alarmCount||0}</strong><span>현재 재생 위치 기준</span></article>
+            <article {...kpiLink(()=>openStandAlarms(selectedStand.slice(1)))} title="이 스탠드 경보 목록으로"><small>관련 경보</small><strong>{selectedStandSummary?.alarmCount||0}</strong><span>현재 재생 위치 기준 · 목록 보기 →</span></article>
             <article><small>최근 판정</small><strong>{selectedStandSummary?.latestAlarm?.summary?.decision||'—'}</strong><span>{selectedStandSummary?.latestAlarm?.summary?.model_name||'판정 데이터 없음'}</span></article>
-            <article><small>작업롤 ID</small><strong>{selectedStandSummary?.roll||'—'}</strong><span>최근 경보 기준</span></article>
+            {selectedStandSummary?.roll
+              ?<article {...kpiLink(()=>openRoll(selectedStandSummary.roll,selectedStand.slice(1)))} title="작업롤 현황으로"><small>작업롤 ID</small><strong>{selectedStandSummary.roll}</strong><span>최근 경보 기준 · 롤 현황 →</span></article>
+              :<article><small>작업롤 ID</small><strong>—</strong><span>최근 경보 기준</span></article>}
             <article><small>남은 코일 수 (RUL)</small><strong>{selectedStandSummary?.rul!=null?`${fmtNum(selectedStandSummary.rul)}코일`:'—'}</strong><span>{selectedStandSummary?.rul!=null?'롤숍 교체 계획 참고':'판정 결과에 RUL 값 없음'}</span></article>
           </div>
-          {selectedStandSummary?.latestAlarm?<AlarmTable alarms={alarms.filter(a=>Number(a.stand)===Number(selectedStand.slice(1)))} onDetail={setSelectedAlarm} user={user}/>:<p className="mvp-empty">현재 재생 위치까지 이 스탠드에 연결된 경보가 없습니다.</p>}
-          <button className="mvp-text-btn" onClick={()=>setTab('overview')}>← 통합 모니터링으로 돌아가기</button>
+          {selectedStandSummary?.latestAlarm?<AlarmTable alarms={alarms.filter(a=>Number(a.stand)===Number(selectedStand.slice(1)))} onDetail={setSelectedAlarm} onRefresh={refresh} user={user} onOpenRoll={openRoll}/>:<p className="mvp-empty">현재 재생 위치까지 이 스탠드에 연결된 경보가 없습니다.</p>}
+          <div className="cg-action-row">
+            <button type="button" className="cg-btn" onClick={()=>goTo('overview')}><Activity size={16} aria-hidden="true"/>통합 모니터링</button>
+            <button type="button" className="cg-btn" onClick={()=>goTo('rolls',{stand:selectedStand.slice(1),roll:null})}><Database size={16} aria-hidden="true"/>{selectedStand} 작업롤 현황</button>
+            <button type="button" className="cg-btn" onClick={()=>goTo('reports',{stand:selectedStand.slice(1)})}><BarChart3 size={16} aria-hidden="true"/>{selectedStand} 분석 리포트</button>
+            <button type="button" className="cg-btn primary" onClick={()=>openStandAlarms(selectedStand.slice(1))}><AlertTriangle size={16} aria-hidden="true"/>{selectedStand} 경보 목록</button>
+          </div>
         </section>}
 
         {tab==='quality'&&<section className="mvp-panel">
@@ -1329,31 +1561,60 @@ export default function MvpDashboard() {
               <div><span>응답 수신 방식</span><b>3초 간격 자동 조회</b></div>
             </div>
           </div>
-          <div className="mvp-equipment-actions"><button type="button" className="mvp-small-primary" onClick={()=>refresh()}>지금 다시 확인</button></div>
+          <div className="cg-action-row">
+            {canViewCamera(user)&&<button type="button" className="cg-btn" onClick={()=>goTo('camera')}><Camera size={16} aria-hidden="true"/>설비 카메라</button>}
+            <button type="button" className="cg-btn" onClick={()=>{goTo('overview');setTimeout(()=>document.getElementById('mvp-replay-panel')?.scrollIntoView({behavior:'smooth',block:'center'}),120);}}><CirclePlay size={16} aria-hidden="true"/>재생 패널</button>
+            <button type="button" className="cg-btn primary" onClick={()=>refresh()}><RefreshCw size={16} aria-hidden="true"/>지금 다시 확인</button>
+          </div>
         </section>}
 
-        {tab==='rolls'&&<section className="mvp-panel">
-          <div className="mvp-panel-head"><div><span className="mvp-eyebrow">WORK ROLL REFERENCES</span><h2>경보에 연결된 작업롤 참조 현황</h2></div><span className="mvp-muted">{workRollReferences.length}개 식별</span></div>
-          {!workRollReferences.length?<p className="mvp-empty">현재 조회된 경보에서 작업롤 식별 정보를 찾지 못했습니다.</p>:<div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>작업롤 ID</th><th>스탠드</th><th>장착 후 코일</th><th>연결 경보</th><th>최근 가상 시각</th><th>최근 경보</th></tr></thead><tbody>{workRollReferences.map(roll=><tr key={`${roll.stand ?? "unknown"}-${roll.rollId}`}><td>{roll.rollId}</td><td>{roll.stand==null?'—':`S${roll.stand}`}</td><td>{fmtNum(roll.coilsSinceInstall)}</td><td>{roll.alarms.length}</td><td>{fmtDate(roll.latestAt)}</td><td><button type="button" className="mvp-text-btn" onClick={()=>setSelectedAlarm(roll.alarms[0])}>경보 상세</button></td></tr>)}</tbody></table></div>}
-        </section>}
+        {tab==='rolls'&&<>
+          <FilterContext domain={filterDomain} stand={filterStand} roll={rollFocus} rollMode="highlight" onClearDomain={()=>setFilterDomain('all')} onClearStand={()=>setFilterStand('all')} onClearRoll={()=>setRollFocus(null)}/>
+          <section className="mvp-panel">
+          <div className="mvp-panel-head"><div><span className="mvp-eyebrow">WORK ROLL REFERENCES</span><h2>경보에 연결된 작업롤 참조 현황</h2></div><span className="mvp-muted">{visibleRolls.length}개 식별</span></div>
+          {!visibleRolls.length?<p className="mvp-empty">{filterStand!=='all'?`S${filterStand}에서`:'현재 조회된 경보에서'} 작업롤 식별 정보를 찾지 못했습니다.</p>:<div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>작업롤 ID</th><th>스탠드</th><th>장착 후 코일</th><th>연결 경보</th><th>최근 가상 시각</th><th>최근 경보</th></tr></thead><tbody>{visibleRolls.map(roll=>{
+            const focused=rollFocus!=null&&String(roll.rollId)===String(rollFocus);
+            return <tr key={`${roll.stand ?? "unknown"}-${roll.rollId}`} className={focused?'cg-row-focus':undefined} ref={focused?(el=>{if(el&&!el.dataset.scrolled){el.dataset.scrolled='1';el.scrollIntoView({block:'center',behavior:'smooth'});}}):undefined}>
+              <td><b>{roll.rollId}</b></td>
+              <td>{roll.stand==null?'—':<button type="button" className="cg-link-chip" title={`S${roll.stand} 스탠드 상세로`} onClick={()=>openStand(roll.stand)}>S{roll.stand}</button>}</td>
+              <td>{fmtNum(roll.coilsSinceInstall)}</td>
+              <td><button type="button" className="mvp-text-btn" title="이 롤의 경보만 경보 목록에서 보기" onClick={()=>goTo('alarms',{roll:roll.rollId,stand:'all'})}>{roll.alarms.length}건 보기</button></td>
+              <td>{fmtDate(roll.latestAt)}</td>
+              <td><button type="button" className="mvp-text-btn" onClick={()=>setSelectedAlarm(roll.alarms[0])}>경보 상세</button></td>
+            </tr>;})}</tbody></table></div>}
+          </section>
+        </>}
 
+        {tab==='alarms'&&<FilterContext domain={filterDomain} stand={filterStand} roll={rollFocus} onClearDomain={()=>setFilterDomain('all')} onClearStand={()=>setFilterStand('all')} onClearRoll={()=>setRollFocus(null)}/>}
         {tab==='alarms'&&<section className="mvp-panel">
           <div className="mvp-panel-head"><div><span className="mvp-eyebrow">ALARM MANAGEMENT</span><h2>경보 목록</h2></div><span className="mvp-muted">내 권한 분야 · 재생 위치까지</span></div>
           <div className="mvp-filters">
             <label><Search size={16}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="경보·모델 검색"/></label>
             <select value={filterStatus} onChange={e=>setFilterStatus(e.target.value)}><option value="all">전체 상태</option><option value="open">미확인</option><option value="acknowledged">확인 완료</option><option value="in_progress">조치 중</option><option value="done">조치 완료</option></select>
             <select value={filterDomain} onChange={e=>setFilterDomain(e.target.value)}><option value="all">전체 분야</option>{selectableDomains.map(d=><option key={d} value={d}>{DOMAIN_LABEL[d]||d}</option>)}</select>
+            <select value={filterStand} onChange={e=>setFilterStand(e.target.value)} aria-label="스탠드 필터"><option value="all">전체 스탠드</option>{['1','2','3','4','5'].map(n=><option key={n} value={n}>S{n}</option>)}</select>
           </div>
-          <AlarmTable alarms={visibleAlarms} onDetail={setSelectedAlarm} onRefresh={refresh} user={user}/>
+          <AlarmTable alarms={visibleAlarms} onDetail={setSelectedAlarm} onRefresh={refresh} user={user} onOpenStand={openStand} onOpenRoll={openRoll}/>
           {nextBefore&&<div className="mvp-load-more"><button disabled={loadingMore} onClick={loadMoreAlarms}>{loadingMore?'불러오는 중…':'이전 경보 더 보기'}</button></div>}
         </section>}
 
-                {tab==='approvals'&&canApprove(user)&&<section className="mvp-panel">
-          <div className="mvp-panel-head"><div><span className="mvp-eyebrow">REPLACEMENT APPROVAL</span><h2>승인 대기 교체 요청</h2></div><span className="mvp-muted">{approvals.length}건</span></div>
-          {!approvals.length?<p className="mvp-empty">승인 대기 중인 교체 요청이 없습니다.</p>:approvals.map(a=><article className="mvp-approval" key={a.action_id}><div><b>경보 #{a.alarm_id} · {DOMAIN_LABEL[a.domain]||a.domain}</b><span>{a.requested_by||a.username||'요청자 미상'} · {fmtDate(a.created_at)}</span><p>{a.reason||a.memo||'요청 사유 없음'}</p></div><div className="mvp-approval-actions"><input value={approvalReason[a.action_id]||''} onChange={e=>setApprovalReason(old=>({...old,[a.action_id]:e.target.value}))} placeholder="승인·반려 사유 (선택)"/><button disabled={busy} onClick={()=>approve(a.action_id,'approved')}>승인</button><button className="danger" disabled={busy} onClick={()=>approve(a.action_id,'rejected')}>반려</button></div></article>)}
+        {tab==='approvals'&&canViewApprovals(user)&&<section className="mvp-panel">
+          <div className="mvp-panel-head">
+            <div><span className="mvp-eyebrow">REPLACEMENT APPROVAL</span><h2>승인 대기 교체 요청</h2></div>
+            <span className={`cg-count-pill ${approvals.length?'warn':''}`}>{approvals.length?`대기 ${approvals.length}건`:'대기 없음'}</span>
+          </div>
+          {!approvals.length
+            ?<div className="cg-empty"><ShieldCheck size={22} aria-hidden="true"/><b>승인 대기 중인 교체 요청이 없습니다</b><span>작업자가 경보에서 '교체 요청'을 저장하면 여기에 나타납니다.</span></div>
+            :<div className="cg-approval-list">{approvals.map(a=><ApprovalCard key={a.action_id} item={a}
+                reason={approvalReason[a.action_id]||''}
+                onReason={v=>setApprovalReason(old=>({...old,[a.action_id]:v}))}
+                onDecide={result=>approve(a.action_id,result)}
+                alarm={alarms.find(x=>x.alarm_id===a.alarm_id)}
+                busy={busy} pending={approvalPending} canDecide={canApprove(user)}
+                onOpenAlarm={openAlarmById} onOpenStand={openStand}/>)}</div>}
         </section>}
-        {tab==='approvals'&&canApprove(user)&&<ApprovalHistory api={api} labels={REPORT_LABELS}/>}
-        {tab==='handover'&&<HandoverPanel api={api} user={user} labels={REPORT_LABELS} onOpenAlarm={setSelectedAlarm}/>}
+        {tab==='approvals'&&canViewApprovals(user)&&<ApprovalHistory api={api} labels={REPORT_LABELS} onOpenAlarm={openAlarmById}/>}
+        {tab==='handover'&&<HandoverPanel api={api} user={user} labels={REPORT_LABELS} onOpenAlarm={openAlarmById}/>}
         {tab==='settings'&&<SettingsPanel sound={sound} user={user} api={api} mustChangePassword={Boolean(user?.must_change_password)} onPasswordChanged={()=>setUser(u=>u&&({...u,must_change_password:false}))}/>}
         {tab==='accounts'&&canManageUsers(user)&&<AccountsPanel api={api} labels={REPORT_LABELS} roleLabels={ROLE_LABEL}/>}
         <footer className="mvp-footer">SteelTrust · ColdGuard Ai v1.2</footer>
@@ -1371,10 +1632,11 @@ export default function MvpDashboard() {
       connected={Boolean(health?.status==='ok'||health?.db==='ok')}
       onClose={()=>setStandPanelId(null)}
       onOpenAlarm={a=>setSelectedAlarm(a)}
-      onOpenStandPage={()=>{setSelectedStand(standPanelId);setStandPanelId(null);setTab('stands');}}
+      onOpenStandPage={()=>openStand(standPanelId.slice(1))}
+      onOpenAlarms={()=>openStandAlarms(standPanelId.slice(1))}
       onActed={()=>{refresh().catch(()=>{});}}
     />}
-    {selectedAlarm&&<AlarmDetail alarm={selectedAlarm} onClose={()=>setSelectedAlarm(null)}/>}
+    {selectedAlarm&&<AlarmDetail alarm={selectedAlarm} onClose={()=>setSelectedAlarm(null)} onNavigate={navigateFromAlarm}/>}
   </div>;
 }
 
@@ -1399,7 +1661,7 @@ function EquipmentMonitorPanel({view,onViewChange,showCamera,camMeta,scene,camer
       {showCam&&<div className="mvp-equip-camera">{camera}</div>}
     </div>
     <div className="mvp-stand-strip">{stands.map(stand=><button type="button" key={stand.id} className={selectedStand===stand.id?'active':''} aria-pressed={selectedStand===stand.id} onClick={()=>onSelectStand(stand.id)}><b>{stand.id}</b><span>{stand.alarmCount?`경보 ${stand.alarmCount}건`:'경보 데이터 없음'}{stand.rul!=null?` · RUL ${stand.rul}코일`:''}</span></button>)}</div>
-    <div className="mvp-equipment-actions"><button type="button" className="mvp-text-btn" onClick={onOpenStand}>선택 스탠드 상세 보기 →</button></div>
+    <div className="mvp-equipment-actions"><button type="button" className="cg-btn sm" onClick={onOpenStand}><Wrench size={14} aria-hidden="true"/>{selectedStand} 스탠드 상세 보기<ArrowRight size={14} aria-hidden="true"/></button></div>
   </section>;
 }
 
@@ -1423,7 +1685,7 @@ function ReplayPanel({replay,isPlaying,speed,seekRow,onSeekRowChange,canControl,
   const seekValid=/^\d+$/.test(String(seekRow))&&(!hasRange||(seekNum>=startRow&&seekNum<=lastRow));
   const disabled=busy||!canControl;
   const submitSeek=e=>{e.preventDefault();if(!disabled&&seekValid)onCommand('seek',{row_num:seekNum});};
-  return <section className="mvp-panel mvp-replay">
+  return <section className="mvp-panel mvp-replay" id="mvp-replay-panel">
     <div className="mvp-panel-head">
       <div><span className="mvp-eyebrow">SHARED REPLAY CONTROL</span><h2>공통 데이터 재생</h2></div>
       <span className={`mvp-replay-badge ${stateMeta.tone}`}><i aria-hidden="true"/>{stateMeta.label}</span>
@@ -1493,7 +1755,114 @@ function alarmTarget(a) {
   return a?.group_key||'대상 미상';
 }
 
-function AlarmTable({alarms,onDetail,onRefresh,user,compact=false}) {
+// 교체 요청 승인 카드 (분야 반장: 승인/반려, 공장 관리자: 조회만)
+// 왼쪽: 무엇을(분야·스탠드·롤) · 누가 · 왜(요청 메모) · 경보 근거 / 오른쪽: 결정 사유 + 승인·반려
+const waitInfo = iso => {
+  const t = iso ? new Date(iso).getTime() : NaN;
+  if (!Number.isFinite(t)) return null;
+  const m = Math.max(0, Math.round((Date.now() - t) / 60000));
+  const text = m < 1 ? '방금 요청' : m < 60 ? `${m}분 대기` : m < 1440 ? `${Math.floor(m / 60)}시간 ${m % 60 ? `${m % 60}분 ` : ''}대기` : `${Math.floor(m / 1440)}일 대기`;
+  return {text, tone: m >= 120 ? 'late' : m >= 30 ? 'warn' : 'fresh'};
+};
+// group_key(roll:816, stand:3, coil:2020) → 사람이 읽는 대상 이름
+const groupKeyLabel = key => {
+  const [kind, id] = String(key || '').split(':');
+  if (!id) return key || '';
+  return kind === 'roll' ? `작업롤 ${id}` : kind === 'stand' ? `S${id} 스탠드` : kind === 'coil' ? `코일 ${id}` : key;
+};
+const fmtClockTime = iso => {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  const today = new Date();
+  const sameDay = d.toDateString() === today.toDateString();
+  return sameDay ? `오늘 ${d.toLocaleTimeString('ko-KR', {hour: '2-digit', minute: '2-digit'})}`
+    : d.toLocaleString('ko-KR', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+};
+const APPROVAL_REASON_PRESETS = ['즉시 교체 진행', '다음 정기 정비 때 교체', '추가 점검 후 재요청'];
+function ApprovalCard({item: a, alarm, reason, onReason, onDecide, busy, pending, canDecide=true, onOpenAlarm, onOpenStand}) {
+  const stand = a.stand != null && a.stand !== '' ? Number(a.stand) : null;
+  const memo = (a.reason || a.memo || '').trim();
+  const isBusy = key => pending === `${a.action_id}:${key}`;
+  const wait = waitInfo(a.created_at);
+  const who = a.requested_by || a.username || '요청자 미상';
+  const target = groupKeyLabel(a.group_key);
+  // 대상이 스탠드 자체면 'S2 스탠드', 롤·코일이면 'S4 · 작업롤 816' (스탠드를 두 번 쓰지 않게)
+  const title = String(a.group_key||'').startsWith('stand:') || stand==null ? (target||'교체 대상') : `S${stand} · ${target||'교체 대상'}`;
+  const decision = alarm?.summary?.decision;
+  const score = alarm?.summary?.score;
+  const rul = alarm ? rulOf(alarm) : null;
+  const addPreset = text => onReason(reason.trim() ? (reason.includes(text) ? reason : `${reason.trim()} · ${text}`) : text);
+  return <article className={`cg-approval d-${a.domain||'none'}`} aria-label={`경보 #${a.alarm_id} 교체 요청`}>
+    <div className="cg-approval-main">
+      <header className="cg-approval-head">
+        <span className={`cg-domain-tag d-${a.domain||'none'}`}>{DOMAIN_LABEL[a.domain]||a.domain||'분야 미상'}</span>
+        <h3 className="cg-approval-title">{title} 교체 요청</h3>
+        {wait&&<span className={`cg-approval-wait ${wait.tone}`} title={fmtDate(a.created_at)}><Clock3 size={13} aria-hidden="true"/>{wait.text}</span>}
+      </header>
+
+      <div className="cg-approval-meta">
+        <span className="cg-approval-avatar" aria-hidden="true">{who.slice(0,1).toUpperCase()}</span>
+        <span><b>{who}</b> 요청 <time dateTime={a.created_at}>{fmtClockTime(a.created_at)}</time></span>
+        <span className="cg-approval-links">
+          <button type="button" className="cg-link-chip" title="경보 상세 열기" onClick={()=>onOpenAlarm(a)}>경보 #{a.alarm_id}</button>
+          {stand!=null&&<button type="button" className="cg-link-chip" title={`S${stand} 스탠드 상세로`} onClick={()=>onOpenStand(stand)}>S{stand} 상세</button>}
+        </span>
+      </div>
+
+      {memo
+        ?<blockquote className="cg-approval-memo"><MessageSquareText size={14} aria-hidden="true"/><span>{memo}</span></blockquote>
+        :<p className="cg-approval-memo empty"><MessageSquareText size={14} aria-hidden="true"/>요청 메모 없음 · 근거는 경보 상세에서 확인하세요</p>}
+
+      {alarm&&<dl className="cg-approval-facts">
+        <div><dt>최근 판정</dt><dd><span className={`mvp-decision ${decision||''}`}>{DECISION_LABEL[decision]||decision||'—'}</span></dd></div>
+        <div><dt>판정 점수</dt><dd>{fmtNum(score)}</dd></div>
+        <div><dt>남은 코일 (RUL)</dt><dd className={rul!=null&&rul<=10?'hi':''}>{rul==null?'—':`${fmtNum(rul)}코일`}</dd></div>
+        <div><dt>경보 상태</dt><dd>{STATUS_LABEL[alarm.status]||alarm.status||'—'}</dd></div>
+      </dl>}
+    </div>
+
+    {!canDecide
+      ?<div className="cg-approval-side readonly"><ShieldCheck size={18} aria-hidden="true"/><p>승인·반려는 <b>{DOMAIN_LABEL[a.domain]||'해당'} 반장</b> 계정에서 할 수 있습니다.</p></div>
+      :<div className="cg-approval-side">
+        <label htmlFor={`cg-approval-reason-${a.action_id}`}>결정 사유 <em>선택 · 반려할 때는 적어 주세요</em></label>
+        <textarea id={`cg-approval-reason-${a.action_id}`} rows={2} maxLength={200} value={reason} onChange={e=>onReason(e.target.value)} placeholder="예: 다음 정기 정비 때 교체" disabled={busy}/>
+        <div className="cg-approval-presets" aria-label="자주 쓰는 사유">
+          {APPROVAL_REASON_PRESETS.map(t=><button type="button" key={t} disabled={busy} onClick={()=>addPreset(t)}>{t}</button>)}
+        </div>
+        <div className="cg-approval-buttons">
+          <button type="button" className="cg-btn danger" disabled={busy} onClick={()=>onDecide('rejected')}><X size={15} aria-hidden="true"/>{isBusy('rejected')?'처리 중…':'반려'}</button>
+          <button type="button" className="cg-btn primary ok" disabled={busy} onClick={()=>onDecide('approved')}><Check size={15} aria-hidden="true"/>{isBusy('approved')?'처리 중…':'승인'}</button>
+        </div>
+      </div>}
+  </article>;
+}
+
+// 지금 적용 중인 공유 필터(분야·스탠드·작업롤)를 화면 위에 보여 주고, ×로 하나씩 풀 수 있게 한다
+function FilterContext({domain,stand,roll,rollMode='filter',onClearDomain,onClearStand,onClearRoll,note}) {
+  const chips=[];
+  if(domain&&domain!=='all')chips.push(['분야',DOMAIN_LABEL[domain]||domain,onClearDomain]);
+  if(stand&&stand!=='all')chips.push(['스탠드',`S${stand}`,onClearStand]);
+  if(roll!=null&&onClearRoll)chips.push([rollMode==='highlight'?'강조한 롤':'작업롤',String(roll),onClearRoll]);
+  if(!chips.length)return null;
+  return <div className="cg-filter-context" role="status">
+    <span className="cg-filter-label">함께 적용된 필터</span>
+    {chips.map(([k,v,clear])=><span className="cg-filter-chip" key={k}><small>{k}</small>{v}{clear&&<button type="button" aria-label={`${k} 필터 해제`} title={`${k} 필터 해제`} onClick={clear}><X size={12}/></button>}</span>)}
+    {note&&<span className="cg-filter-note">{note}</span>}
+  </div>;
+}
+
+// 경보 대상 칸: 스탠드 → 스탠드 상세, 롤 ID → 작업롤 현황으로 바로 이동
+function AlarmTarget({a,onOpenStand,onOpenRoll}) {
+  const rollId=a.roll?.roll_id;
+  const stand=a.stand!=null&&a.stand!==''?Number(a.stand):null;
+  if(rollId==null&&stand==null)return a.group_key||'—';
+  return <span className="cg-target-links">
+    {stand!=null&&(onOpenStand?<button type="button" className="cg-link-chip" title={`S${stand} 스탠드 상세로 이동`} onClick={()=>onOpenStand(stand)}>S{stand}</button>:<span>S{stand}</span>)}
+    {rollId!=null&&(onOpenRoll?<button type="button" className="cg-link-chip roll" title={`작업롤 ${rollId} 현황으로 이동`} onClick={()=>onOpenRoll(rollId,stand)}>롤 {rollId}</button>:<span>롤 {rollId}</span>)}
+  </span>;
+}
+
+function AlarmTable({alarms,onDetail,onRefresh,user,compact=false,onOpenStand,onOpenRoll}) {
   if(!alarms.length)return <p className="mvp-empty">표시할 경보가 없습니다.</p>;
-  return <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>발생 시각</th><th>분야</th><th>대상</th><th>판정</th><th>점수</th><th>상태</th><th>근거</th>{!compact&&<th>조치</th>}</tr></thead><tbody>{alarms.map(a=><tr key={a.alarm_id}><td>{fmtDate(a.latest?.sim_time||a.created_at)}</td><td>{DOMAIN_LABEL[a.domain]||a.domain}</td><td>{a.roll?.roll_id|| (a.stand?`S${a.stand}`:a.group_key||'—')}</td><td><span className={`mvp-decision ${a.summary?.decision||''}`}>{DECISION_LABEL[a.summary?.decision]||a.summary?.decision||'—'}</span></td><td>{fmtNum(a.summary?.score)}</td><td><span className={`mvp-status ${a.status}`}>{STATUS_LABEL[a.status]||a.status}</span></td><td><button className="mvp-text-btn" onClick={()=>onDetail(a)}>상세 보기</button></td>{!compact&&<td><AlarmActions alarm={a} user={user} onDone={onRefresh}/></td>}</tr>)}</tbody></table></div>;
+  return <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>발생 시각</th><th>분야</th><th>대상</th><th>판정</th><th>점수</th><th>상태</th><th>근거</th>{!compact&&<th>조치</th>}</tr></thead><tbody>{alarms.map(a=><tr key={a.alarm_id}><td>{fmtDate(a.latest?.sim_time||a.created_at)}</td><td>{DOMAIN_LABEL[a.domain]||a.domain}</td><td><AlarmTarget a={a} onOpenStand={onOpenStand} onOpenRoll={onOpenRoll}/></td><td><span className={`mvp-decision ${a.summary?.decision||''}`}>{DECISION_LABEL[a.summary?.decision]||a.summary?.decision||'—'}</span></td><td>{fmtNum(a.summary?.score)}</td><td><span className={`mvp-status ${a.status}`}>{STATUS_LABEL[a.status]||a.status}</span></td><td><button className="mvp-text-btn" onClick={()=>onDetail(a)}>상세 보기</button></td>{!compact&&<td><AlarmActions alarm={a} user={user} onDone={onRefresh}/></td>}</tr>)}</tbody></table></div>;
 }

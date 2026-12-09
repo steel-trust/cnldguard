@@ -152,7 +152,7 @@ export function MethodCompare({api, judgmentId, labels}) {
 /* ======================================================================
    4. 교체 승인·반려 이력
    ====================================================================== */
-export function ApprovalHistory({api, labels}) {
+export function ApprovalHistory({api, labels, onOpenAlarm}) {
   const [state, setState] = useState({loading: true});
   const load = useCallback(signal => {
     setState(s => ({...s, loading: true}));
@@ -175,7 +175,7 @@ export function ApprovalHistory({api, labels}) {
       : state.error ? <div className="mvp-error">{state.error}</div>
       : !state.items.length ? <p className="mvp-empty">아직 승인·반려 이력이 없습니다.</p>
       : <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr>{cols.map(c => <th key={c.label}>{c.label}</th>)}</tr></thead>
-          <tbody>{state.items.map((r, i) => <tr key={r.action_id ?? i}>{cols.map(c => <td key={c.label}>{c.label === '결과' ? <span className={`mvp-pill ${r.decision === 'approved' ? 'ok' : 'warn'}`}>{c.value(r)}</span> : (typeof c.value === 'function' ? c.value(r) : r[c.key]) || '—'}</td>)}</tr>)}</tbody></table></div>}
+          <tbody>{state.items.map((r, i) => <tr key={r.action_id ?? i} className={onOpenAlarm && r.alarm_id != null ? 'mvp-click-row' : undefined} onClick={onOpenAlarm && r.alarm_id != null ? () => onOpenAlarm({alarm_id: r.alarm_id, domain: r.domain, status: r.alarm_status}) : undefined} title={onOpenAlarm && r.alarm_id != null ? '경보 상세 열기' : undefined}>{cols.map(c => <td key={c.label}>{c.label === '결과' ? <span className={`mvp-pill ${r.decision === 'approved' ? 'ok' : 'warn'}`}>{c.value(r)}</span> : (typeof c.value === 'function' ? c.value(r) : r[c.key]) || '—'}</td>)}</tr>)}</tbody></table></div>}
   </section>;
 }
 
@@ -315,11 +315,23 @@ export function SettingsPanel({sound, user}) {
 /* ======================================================================
    7. 계정 관리 (시스템 관리자)
    ====================================================================== */
+// 담당 분야 체크: '전 분야'(all)를 고르면 개별 분야는 잠근다
+function DomainChecks({labels, value, onToggle}) {
+  const all = value.includes('all');
+  return <div className="mvp-domain-checks">
+    <label className="mvp-checkbox-label"><input type="checkbox" checked={all} onChange={() => onToggle('all')}/><span>전 분야</span></label>
+    {DOMAIN_ORDER.map(d => <label key={d} className="mvp-checkbox-label"><input type="checkbox" disabled={all} checked={all || value.includes(d)} onChange={() => onToggle(d)}/><span>{labels.DOMAIN_LABEL[d]}</span></label>)}
+  </div>;
+}
+
 export function AccountsPanel({api, labels, roleLabels}) {
   const [state, setState] = useState({loading: true});
   const [edits, setEdits] = useState({});
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState(null);
   const [form, setForm] = useState({username: '', role: 'operator', domains: [], password: ''});
+  // 비밀번호 직접 변경: 한 번에 한 계정만 펼친다
+  const [pwTarget, setPwTarget] = useState(null);
+  const [pwForm, setPwForm] = useState({next: '', confirm: '', mustChange: false});
   const load = useCallback(signal => {
     setState(s => ({...s, loading: true}));
     api('/users', {signal})
@@ -329,32 +341,80 @@ export function AccountsPanel({api, labels, roleLabels}) {
   useEffect(() => { const c = new AbortController(); load(c.signal); return () => c.abort(); }, [load]);
   const edit = (u, patch) => setEdits(old => ({...old, [u.user_id]: {...(old[u.user_id] || {}), ...patch}}));
   const cur = u => ({...u, ...(edits[u.user_id] || {})});
-  const toggleDomain = (list, d) => (list.includes(d) ? list.filter(x => x !== d) : [...list, d]);
-  const run = async (fn, ok) => { setMessage(''); try { const r = await fn(); setMessage(typeof ok === 'function' ? ok(r) : ok); load(); } catch (e) { setMessage(e.message); } };
-  const saveUser = u => { const c = cur(u); return run(() => api(`/users/${u.user_id}`, {method: 'PATCH', body: JSON.stringify({role: c.role, domains: c.domains || [], active: c.active !== false})}), `${u.username} 계정을 저장했습니다.`); };
+  // 'all'(전 분야)은 다른 분야와 함께 고를 수 없다 (서버도 all 하나로 줄임)
+  const toggleDomain = (list, d) => {
+    if (d === 'all') return list.includes('all') ? [] : ['all'];
+    const base = list.filter(x => x !== 'all');
+    return base.includes(d) ? base.filter(x => x !== d) : [...base, d];
+  };
+  const run = async (fn, ok) => {
+    setMessage(null);
+    try { const r = await fn(); setMessage({ok: true, text: typeof ok === 'function' ? ok(r) : ok}); load(); return true; }
+    catch (e) { setMessage({ok: false, text: e.message}); return false; }
+  };
+  const saveUser = u => {
+    const c = cur(u);
+    const name = String(c.username || '').trim();
+    if (!/^[A-Za-z0-9_.-]{3,32}$/.test(name)) { setMessage({ok: false, text: '아이디는 영문·숫자·_ . - 3~32자로 입력하세요.'}); return; }
+    const body = {role: c.role, domains: c.domains || [], active: c.active !== false};
+    if (name !== u.username) body.username = name;
+    const label = name !== u.username ? `${u.username} → ${name}` : u.username;
+    return run(() => api(`/users/${u.user_id}`, {method: 'PATCH', body: JSON.stringify(body)}), `${label} 계정을 저장했습니다.`);
+  };
   const resetPw = u => run(() => api(`/users/${u.user_id}/reset-password`, {method: 'POST'}), r => (r?.temp_password ? `${u.username} 임시 비밀번호: ${r.temp_password} (한 번만 표시됩니다)` : `${u.username} 비밀번호를 초기화했습니다.`));
-  const create = e => { e.preventDefault(); run(() => api('/users', {method: 'POST', body: JSON.stringify(form)}), `${form.username} 계정을 만들었습니다.`).then(() => setForm({username: '', role: 'operator', domains: [], password: ''})); };
+  const openPw = u => { setPwTarget(t => (t === u.user_id ? null : u.user_id)); setPwForm({next: '', confirm: '', mustChange: false}); setMessage(null); };
+  const pwProblem = pwForm.next.length < 8 ? '8자 이상 입력하세요'
+    : !/[A-Za-z]/.test(pwForm.next) || !/\d/.test(pwForm.next) ? '영문과 숫자를 함께 쓰세요'
+    : pwForm.next.trim() !== pwForm.next ? '앞뒤 공백은 쓸 수 없습니다'
+    : pwForm.next !== pwForm.confirm ? '두 비밀번호가 다릅니다' : '';
+  const savePw = async (e, u) => {
+    e.preventDefault();
+    if (pwProblem) { setMessage({ok: false, text: `비밀번호: ${pwProblem}`}); return; }
+    const done = await run(() => api(`/users/${u.user_id}/password`, {method: 'POST', body: JSON.stringify({new_password: pwForm.next, must_change: pwForm.mustChange})}),
+      `${u.username} 비밀번호를 변경했습니다.${pwForm.mustChange ? ' 다음 로그인 때 본인이 다시 바꾸게 됩니다.' : ''}`);
+    if (done) { setPwTarget(null); setPwForm({next: '', confirm: '', mustChange: false}); }
+  };
+  const create = e => { e.preventDefault(); run(() => api('/users', {method: 'POST', body: JSON.stringify(form)}), `${form.username} 계정을 만들었습니다.`).then(ok => { if (ok) setForm({username: '', role: 'operator', domains: [], password: ''}); }); };
   return <section className="mvp-panel mvp-accounts">
     <div className="mvp-panel-head"><div><span className="mvp-eyebrow">ACCOUNT MANAGEMENT</span><h2>계정 관리</h2></div>{state.items && <span className="mvp-muted">{state.items.length}개 계정</span>}</div>
-    {message && <div className="mvp-toast" role="status"><span>{message}</span></div>}
+    {message && <div className={`mvp-toast ${message.ok ? '' : 'error'}`} role={message.ok ? 'status' : 'alert'}><span>{message.text}</span></div>}
     {state.loading ? <p className="mvp-muted">계정 목록 조회 중…</p>
-      : state.missing ? <ApiNotice path="GET/POST /api/users, PATCH /api/users/{id}, POST /api/users/{id}/reset-password">계정 목록, 역할·담당 분야 변경, 사용 중지, 비밀번호 초기화, 새 계정 추가를 이 화면에서 할 수 있습니다.</ApiNotice>
+      : state.missing ? <ApiNotice path="GET/POST /api/users, PATCH /api/users/{id}, POST /api/users/{id}/password, POST /api/users/{id}/reset-password">계정 목록, 아이디·역할·담당 분야 변경, 사용 중지, 비밀번호 변경·초기화, 새 계정 추가를 이 화면에서 할 수 있습니다.</ApiNotice>
       : state.error ? <div className="mvp-error">{state.error}</div>
       : <>
         <div className="mvp-table-wrap"><table className="mvp-table mvp-accounts-table"><thead><tr><th>아이디</th><th>역할</th><th>담당 분야</th><th>사용</th><th>최근 로그인</th><th>관리</th></tr></thead>
-          <tbody>{state.items.map(u => { const c = cur(u); const dirty = Boolean(edits[u.user_id]); return <tr key={u.user_id}>
-            <td><b>{u.username}</b></td>
+          <tbody>{state.items.map(u => { const c = cur(u); const dirty = Boolean(edits[u.user_id]); return <React.Fragment key={u.user_id}><tr>
+            <td><input className="mvp-accounts-name" value={c.username} onChange={e => edit(u, {username: e.target.value.trim()})} aria-label={`${u.username} 아이디`} maxLength={32} spellCheck={false} autoComplete="off"/>{c.username !== u.username && <small className="mvp-muted">기존: {u.username}</small>}</td>
             <td><select value={c.role} onChange={e => edit(u, {role: e.target.value})}>{ROLE_OPTIONS.map(r => <option key={r} value={r}>{roleLabels[r] || r}</option>)}</select></td>
-            <td><div className="mvp-domain-checks">{DOMAIN_ORDER.map(d => <label key={d} className="mvp-checkbox-label"><input type="checkbox" checked={(c.domains || []).includes(d)} onChange={() => edit(u, {domains: toggleDomain(c.domains || [], d)})}/><span>{labels.DOMAIN_LABEL[d]}</span></label>)}</div></td>
+            <td><DomainChecks labels={labels} value={c.domains || []} onToggle={d => edit(u, {domains: toggleDomain(c.domains || [], d)})}/></td>
             <td><label className="mvp-checkbox-label"><input type="checkbox" checked={c.active !== false} onChange={e => edit(u, {active: e.target.checked})}/><span>{c.active !== false ? '사용' : '중지'}</span></label></td>
             <td>{fmtTime(u.last_login)}</td>
-            <td><div className="mvp-accounts-actions"><button type="button" className="mvp-chip-btn primary" disabled={!dirty} onClick={() => saveUser(u)}>저장</button><button type="button" className="mvp-chip-btn" onClick={() => resetPw(u)}>비밀번호 초기화</button></div></td>
-          </tr>; })}</tbody></table></div>
+            <td><div className="mvp-accounts-actions">
+              <button type="button" className="mvp-chip-btn primary" disabled={!dirty} onClick={() => saveUser(u)}>저장</button>
+              {dirty && <button type="button" className="mvp-chip-btn" onClick={() => setEdits(old => { const n = {...old}; delete n[u.user_id]; return n; })}>취소</button>}
+              <button type="button" className="mvp-chip-btn" aria-expanded={pwTarget === u.user_id} onClick={() => openPw(u)}>비밀번호 변경</button>
+              <button type="button" className="mvp-chip-btn" onClick={() => resetPw(u)} title="임시 비밀번호를 만들고 다음 로그인 때 바꾸게 합니다">임시 비밀번호</button>
+            </div></td>
+          </tr>
+          {pwTarget === u.user_id && <tr className="mvp-accounts-pw-row"><td colSpan={6}>
+            <form className="mvp-accounts-pw" onSubmit={e => savePw(e, u)}>
+              <b>{u.username} 비밀번호 변경</b>
+              <label>새 비밀번호<input type="password" value={pwForm.next} onChange={e => setPwForm(f => ({...f, next: e.target.value}))} minLength={8} maxLength={200} required autoComplete="new-password" placeholder="영문+숫자 8자 이상" autoFocus/></label>
+              <label>새 비밀번호 확인<input type="password" value={pwForm.confirm} onChange={e => setPwForm(f => ({...f, confirm: e.target.value}))} minLength={8} maxLength={200} required autoComplete="new-password"/></label>
+              <label className="mvp-checkbox-label"><input type="checkbox" checked={pwForm.mustChange} onChange={e => setPwForm(f => ({...f, mustChange: e.target.checked}))}/><span>다음 로그인 때 본인이 다시 바꾸게 하기</span></label>
+              {pwForm.next && pwProblem && <small className="mvp-muted" role="status">{pwProblem}</small>}
+              <div className="mvp-accounts-actions">
+                <button type="submit" className="mvp-chip-btn primary" disabled={Boolean(pwProblem)}>변경 저장</button>
+                <button type="button" className="mvp-chip-btn" onClick={() => setPwTarget(null)}>닫기</button>
+              </div>
+            </form>
+          </td></tr>}
+          </React.Fragment>; })}</tbody></table></div>
         <form className="mvp-accounts-new" onSubmit={create}>
           <h3><UserPlus size={16} aria-hidden="true"/> 새 계정</h3>
           <label>아이디<input value={form.username} onChange={e => setForm({...form, username: e.target.value.trim()})} required pattern="[A-Za-z0-9_.-]{3,32}" placeholder="예: workroll02"/></label>
           <label>역할<select value={form.role} onChange={e => setForm({...form, role: e.target.value})}>{ROLE_OPTIONS.map(r => <option key={r} value={r}>{roleLabels[r] || r}</option>)}</select></label>
-          <div className="mvp-domain-checks">{DOMAIN_ORDER.map(d => <label key={d} className="mvp-checkbox-label"><input type="checkbox" checked={form.domains.includes(d)} onChange={() => setForm({...form, domains: toggleDomain(form.domains, d)})}/><span>{labels.DOMAIN_LABEL[d]}</span></label>)}</div>
+          <DomainChecks labels={labels} value={form.domains} onToggle={d => setForm({...form, domains: toggleDomain(form.domains, d)})}/>
           <label>초기 비밀번호<input type="password" value={form.password} onChange={e => setForm({...form, password: e.target.value})} required minLength={8} autoComplete="new-password"/></label>
           <button type="submit" className="mvp-report-load">계정 만들기</button>
         </form>
