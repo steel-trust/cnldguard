@@ -22,9 +22,9 @@ GRANT UPDATE (status, priority, due_date, memo, result, updated_by, updated_at) 
 -- API: 인수인계 보관·복원
 GRANT SELECT, INSERT ON tcm.handover TO coldguard_api;
 GRANT UPDATE (deleted_at) ON tcm.handover TO coldguard_api;
--- API: 계정 관리(관리자 화면) — 역할·분야 지정, 비밀번호·활성 여부
+-- API: 계정 관리(관리자 화면) — 아이디·역할·분야 지정, 비밀번호·활성 여부
 GRANT SELECT, INSERT ON tcm.app_user, tcm.user_scope TO coldguard_api;
-GRANT UPDATE (role, password_hash, is_active, must_change_password) ON tcm.app_user TO coldguard_api;
+GRANT UPDATE (username, role, password_hash, is_active, must_change_password) ON tcm.app_user TO coldguard_api;
 GRANT DELETE ON tcm.user_scope TO coldguard_api;            -- 담당 분야 변경용 (이력 표 아님)
 -- API: 카메라 설정(관리자)
 GRANT SELECT ON tcm.camera TO coldguard_api;
