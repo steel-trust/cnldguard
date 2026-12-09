@@ -44,3 +44,6 @@ web/ios/
 # 내 PC에서만 쓰는 설정 (예: 포트 바꾸기)
 docker-compose.override.yml
 web/android/.idea/
+
+# 적용 스크립트가 만든 백업
+_backup_*/
