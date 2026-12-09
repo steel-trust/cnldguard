@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Activity, AlertTriangle, ArrowRight, BarChart3, Bell, ClipboardList, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
+import {Activity, AlertTriangle, ArrowRight, BarChart3, Bell, Check, ClipboardList, Clock3, MessageSquareText, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
 import { useAlarmSound } from './useAlarmSound.js';
 import ReportsPanel from './ReportsPanel.jsx';
 import {AccountsPanel, ApprovalHistory, DemoScenarios, HandoverPanel, LifecycleTimeline, MethodCompare, SettingsPanel} from './ExtraPanels.jsx';
@@ -60,13 +60,47 @@ const DEMO_ACCOUNTS = [
   {id:'bearing01', role:'engineer', domain:'bearing', label:'베어링 담당 (기계정비)', group:'분야 담당'},
   {id:'electrical01', role:'engineer', domain:'electrical', label:'전기 담당 (전기정비)', group:'분야 담당'},
   {id:'reduction01', role:'engineer', domain:'reduction', label:'압하 담당 (공정기술)', group:'분야 담당'},
-  {id:'workroll_lead01', role:'lead', domain:'workroll', label:'작업롤 반장 (교체 승인)', group:'분야 반장'},
-  {id:'bearing_lead01', role:'lead', domain:'bearing', label:'베어링 반장 (교체 승인)', group:'분야 반장'},
-  {id:'electrical_lead01', role:'lead', domain:'electrical', label:'전기 반장 (교체 승인)', group:'분야 반장'},
-  {id:'reduction_lead01', role:'lead', domain:'reduction', label:'압하 반장 (교체 승인)', group:'분야 반장'},
-  {id:'manager01', role:'manager', domain:null, label:'공장 관리자 (전체 조회·승인)', group:'운전·관리'},
+  {id:'workroll_lead', role:'lead', domain:'workroll', label:'작업롤 반장 (교체 승인)', group:'분야 반장'},
+  {id:'bearing_lead', role:'lead', domain:'bearing', label:'베어링 반장 (교체 승인)', group:'분야 반장'},
+  {id:'electrical_lead', role:'lead', domain:'electrical', label:'전기 반장 (교체 승인)', group:'분야 반장'},
+  {id:'reduction_lead', role:'lead', domain:'reduction', label:'압하 반장 (교체 승인)', group:'분야 반장'},
+  {id:'manager01', role:'manager', domain:null, label:'공장 관리자 (전체 조회·승인 현황)', group:'운전·관리'},
   {id:'admin01', role:'admin', domain:null, label:'시스템 관리자 (계정·재생)', group:'운전·관리'},
 ];
+
+// 로그인 화면 '계정 빠른 선택': 서버의 실제 계정 목록(/api/auth/accounts)으로 만든다.
+// 관리자가 아이디·역할·분야를 바꾸거나 계정을 추가·중지하면 그대로 반영된다. 서버가 목록을 주지 않으면 위 고정 목록을 쓴다.
+const ACCOUNT_GROUP = {operator:'운전·관리', manager:'운전·관리', admin:'운전·관리', viewer:'운전·관리', engineer:'분야 담당', lead:'분야 반장'};
+const GROUP_ORDER = ['운전·관리','분야 담당','분야 반장'];
+function accountLabel(role, domains) {
+  const list = (domains||[]).includes('all') ? [] : (domains||[]).filter(d => d in DOMAIN_LABEL);
+  const names = list.map(d => DOMAIN_LABEL[d]).join('·');
+  switch (role) {
+    case 'operator': return '운전원 (전 분야 1차 확인)';
+    case 'engineer': return names ? `${names} 담당` : '분야 담당 (전 분야)';
+    case 'lead': return names ? `${names} 반장 (교체 승인)` : '분야 반장 (전 분야 교체 승인)';
+    case 'manager': return '공장 관리자 (전체 조회·승인 현황)';
+    case 'admin': return '시스템 관리자 (계정·재생)';
+    case 'viewer': return '조회 전용';
+    default: return ROLE_LABEL[role] || role;
+  }
+}
+function toQuickAccounts(items) {
+  return items.map(u => {
+    const domains = Array.isArray(u.domains) ? u.domains : [];
+    const known = DEMO_ACCOUNTS.find(a => a.id === u.username && a.role === u.role &&
+      (a.domain ? domains.length === 1 && domains[0] === a.domain : domains.includes('all')));
+    return {id: u.username, role: u.role, domain: domains.length === 1 && domains[0] !== 'all' ? domains[0] : null,
+            label: known ? known.label : accountLabel(u.role, domains), group: ACCOUNT_GROUP[u.role] || '운전·관리'};
+  });
+}
+// 계정 빠른 선택 정렬: 위 탭 순서(운전·관리 → 분야 담당 → 분야 반장), 같은 탭 안에서는 아이디 순
+// (영문 a→z 먼저, 한글 아이디는 그 뒤 가나다 순, 숫자는 크기 순: user2 → user10, 대소문자 구분 없음)
+const isHangulId = id => /^[\uac00-\ud7a3\u3131-\u318e]/.test(id);
+const sortQuickAccounts = list => [...list].sort((a, b) =>
+  GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group)
+  || Number(isHangulId(a.id)) - Number(isHangulId(b.id))
+  || a.id.localeCompare(b.id, 'ko', {numeric: true, sensitivity: 'base'}));
 
 async function api(path, options={}) {
   const {headers: suppliedHeaders, ...requestOptions} = options;
@@ -140,11 +174,14 @@ const canAct = user => hasPermission(
   ['operator','engineer','lead','manager','admin'].includes(user?.role)
 );
 
+// 교체 요청 승인·반려는 DB 규칙(db/05_logic.sql ④)상 '같은 분야를 맡은 반장(lead)'만 할 수 있다.
+// 공장 관리자는 승인 대기·이력을 볼 수만 있다 (버튼을 보여 주면 누를 때마다 서버가 거부함).
 const canApprove = user => hasPermission(
   user,
   'replacement:approve',
-  ['lead','manager'].includes(user?.role)
+  user?.role === 'lead'
 );
+const canViewApprovals = user => canApprove(user) || user?.role === 'manager';
 
 const canManageUsers = user => hasPermission(
   user,
@@ -189,7 +226,7 @@ function ThemeButton({theme, onClick}) {
   </button>;
 }
 
-function Login({onLogin, theme, onTheme}) {
+function Login({onLogin, theme, onTheme, notice}) {
   const [username,setUsername]=useState(()=>{
     try{return localStorage.getItem(REMEMBER_USER_KEY)||'';}catch{return '';}
   });
@@ -200,18 +237,27 @@ function Login({onLogin, theme, onTheme}) {
   const [showPassword,setShowPassword]=useState(false);
   const [capsLockOn,setCapsLockOn]=useState(false);
   const [selectedGroup,setSelectedGroup]=useState('전체');
+  const [quickAccounts,setQuickAccounts]=useState(()=>sortQuickAccounts(DEMO_ACCOUNTS));
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const passwordInputRef=useRef(null);
 
+  useEffect(()=>{
+    const controller=new AbortController();
+    api('/auth/accounts',{signal:controller.signal})
+      .then(v=>{if(Array.isArray(v?.items)&&v.items.length)setQuickAccounts(sortQuickAccounts(toQuickAccounts(v.items)));})
+      .catch(()=>{/* 목록을 주지 않는 서버(LOGIN_ACCOUNT_LIST=off 또는 이전 버전)면 고정 목록 유지 */});
+    return()=>controller.abort();
+  },[]);
+
   const filteredDemoAccounts=useMemo(
-    ()=>selectedGroup==='전체'?DEMO_ACCOUNTS:DEMO_ACCOUNTS.filter(acc=>acc.group===selectedGroup),
-    [selectedGroup]
+    ()=>selectedGroup==='전체'?quickAccounts:quickAccounts.filter(acc=>acc.group===selectedGroup),
+    [selectedGroup,quickAccounts]
   );
 
   const selectedAccountMeta=useMemo(
-    ()=>DEMO_ACCOUNTS.find(acc=>acc.id===username.trim())||null,
-    [username]
+    ()=>quickAccounts.find(acc=>acc.id===username.trim())||null,
+    [username,quickAccounts]
   );
 
   function selectDemoAccount(acc) {
@@ -314,6 +360,7 @@ function Login({onLogin, theme, onTheme}) {
           </label>
         </div>
 
+        {notice&&!error&&<div className="mvp-warn-inline" role="status">{notice}</div>}
         {error&&<div className="mvp-error" role="alert">{error}</div>}
         <button className="mvp-primary" disabled={busy}>{busy?'서버 인증 중…':'대시보드 접속'}</button>
       </form>
@@ -939,6 +986,8 @@ export default function MvpDashboard() {
     setSysNotices([]);setFlash(null);apiErrorRef.current='';
     setUser(null);setReplay(null);setAlarms([]);setApprovals([]);setTab('overview');
   },[setTab]);
+  // 관리자가 계정을 사용 중지했거나 비밀번호를 바꿔 서버가 로그인을 끊은 경우
+  const [loginNotice,setLoginNotice]=useState('');
 
   useEffect(()=>{
     const controller=new AbortController();
@@ -960,6 +1009,8 @@ export default function MvpDashboard() {
     return()=>{live=false;controller.abort();};
   },[]);
 
+  const sessionEndedRef=useRef(()=>{});
+  sessionEndedRef.current=message=>{setLoginNotice(message||'다시 로그인하세요.');logout();};
   const refresh=useCallback(async({signal}={})=>{
     if(!user||signal?.aborted||refreshInFlight.current)return;
     refreshInFlight.current=true;
@@ -967,6 +1018,20 @@ export default function MvpDashboard() {
     const alarmQuery=new URLSearchParams({limit:'100'});
     if(filterDomain!=='all')alarmQuery.set('domain',filterDomain);
     if(filterStatus!=='all')alarmQuery.set('status',filterStatus);
+    // 관리자가 내 계정을 바꿨으면(역할·분야·아이디) 화면도 맞춘다. 사용 중지·비밀번호 변경이면 서버가 401 → 로그인 화면으로
+    try{
+      const me=await api('/auth/me',{signal});
+      if(signal?.aborted)return;
+      const changed=me&&(me.username!==user.username||me.role!==user.role||(me.domains||[]).join(',')!==(user.domains||[]).join(','));
+      if(changed){
+        setUser(old=>old&&({...old,...me}));
+        pushNotice('info','관리자가 내 계정 정보를 변경해 화면에 반영했습니다.');
+        return;
+      }
+    }catch(e){
+      if(e.name==='AbortError'||signal?.aborted)return;
+      if(e.status===401){sessionEndedRef.current(e.message);return;}
+    }
     const results=await Promise.allSettled([
       api('/health',{signal}),
       api(`/alarms?${alarmQuery.toString()}`,{signal}),
@@ -1018,7 +1083,7 @@ export default function MvpDashboard() {
       setLastApiError('');
       setLastApiSuccess(Date.now());
     }
-    if(canApprove(user)){
+    if(canViewApprovals(user)){
       try{
         const p=await api('/approvals/pending',{signal});
         if(!signal?.aborted)setApprovals(Array.isArray(p.items)?p.items:Array.isArray(p.approvals)?p.approvals:[]);
@@ -1070,7 +1135,7 @@ export default function MvpDashboard() {
   },[user,refresh]);
 
   useEffect(()=>{
-    if(user&&!canApprove(user)&&tab==='approvals')setTab('overview');
+    if(user&&!canViewApprovals(user)&&tab==='approvals')setTab('overview');
     if(user&&!canViewCamera(user)&&tab==='camera')setTab('overview');
     if(user&&!canManageUsers(user)&&tab==='accounts')setTab('overview');
   },[user,tab,setTab]);
@@ -1145,8 +1210,14 @@ export default function MvpDashboard() {
       await api(`/actions/${actionId}/approval`,{method:'POST',body:JSON.stringify({result,...(approvalReason[actionId]?.trim()?{reason:approvalReason[actionId].trim()}:{})})});
       pushNotice('info',result==='approved'?'교체 요청을 승인했습니다.':'교체 요청을 반려했습니다.');
       setApprovalReason(old=>{const n={...old};delete n[actionId];return n;});
+      // 3초 주기 조회가 진행 중이면 refresh()가 건너뛰므로, 처리한 요청은 바로 목록에서 뺀다 (다시 눌러 409 나는 것 방지)
+      setApprovals(old=>old.filter(x=>x.action_id!==actionId));
       await refresh();
-    }catch(e){pushNotice('error',`승인 처리 실패: ${e.message}`);}
+    }catch(e){
+      pushNotice('error',`승인 처리 실패: ${e.message}`);
+      // 이미 다른 반장이 결정한 요청이면 목록에서 뺀다
+      if(e.code==='duplicate')setApprovals(old=>old.filter(x=>x.action_id!==actionId));
+    }
     finally{setBusy(false);setApprovalPending(null);}
   }
 
@@ -1194,7 +1265,7 @@ export default function MvpDashboard() {
   },[notifOpen]);
 
   if(authChecking)return <div className="mvp-loading">서버 인증 확인 중…</div>;
-  if(!user)return <Login onLogin={u=>{sound.unlock(u?.username||u?.id||null);setUser(u);if(u?.must_change_password)setTab('settings');}} theme={theme} onTheme={()=>applyTheme(theme==='dark'?'light':'dark')}/>;
+  if(!user)return <Login notice={loginNotice} onLogin={u=>{setLoginNotice('');sound.unlock(u?.username||u?.id||null);setUser(u);if(u?.must_change_password)setTab('settings');}} theme={theme} onTheme={()=>applyTheme(theme==='dark'?'light':'dark')}/>;
 
   const userDomains=domainsFor(user);
   const selectableDomains=userDomains.length?userDomains:Object.keys(DOMAIN_LABEL);
@@ -1355,7 +1426,7 @@ export default function MvpDashboard() {
         <button type="button" className={tab==='reports'?'active':''} onClick={()=>setTab('reports')}><BarChart3/>분석 리포트</button>
         <div className="mvp-side-label">WORKFLOW</div>
         <button type="button" className={tab==='handover'?'active':''} onClick={()=>setTab('handover')}><ClipboardList/>근무 인수인계</button>
-        {canApprove(user)&&<button type="button" className={tab==='approvals'?'active':''} onClick={()=>setTab('approvals')}><ShieldCheck/>교체 요청 승인 <em>{approvals.length}</em></button>}
+        {canViewApprovals(user)&&<button type="button" className={tab==='approvals'?'active':''} onClick={()=>setTab('approvals')}><ShieldCheck/>교체 요청 승인 <em>{approvals.length}</em></button>}
         <div className="mvp-side-label">SETTINGS</div>
         <button type="button" className={tab==='settings'?'active':''} onClick={()=>setTab('settings')}><Settings/>알림 설정</button>
         {canManageUsers(user)&&<button type="button" className={tab==='accounts'?'active':''} onClick={()=>setTab('accounts')}><Users/>계정 관리</button>}
@@ -1527,7 +1598,7 @@ export default function MvpDashboard() {
           {nextBefore&&<div className="mvp-load-more"><button disabled={loadingMore} onClick={loadMoreAlarms}>{loadingMore?'불러오는 중…':'이전 경보 더 보기'}</button></div>}
         </section>}
 
-        {tab==='approvals'&&canApprove(user)&&<section className="mvp-panel">
+        {tab==='approvals'&&canViewApprovals(user)&&<section className="mvp-panel">
           <div className="mvp-panel-head">
             <div><span className="mvp-eyebrow">REPLACEMENT APPROVAL</span><h2>승인 대기 교체 요청</h2></div>
             <span className={`cg-count-pill ${approvals.length?'warn':''}`}>{approvals.length?`대기 ${approvals.length}건`:'대기 없음'}</span>
@@ -1538,10 +1609,11 @@ export default function MvpDashboard() {
                 reason={approvalReason[a.action_id]||''}
                 onReason={v=>setApprovalReason(old=>({...old,[a.action_id]:v}))}
                 onDecide={result=>approve(a.action_id,result)}
-                busy={busy} pending={approvalPending}
+                alarm={alarms.find(x=>x.alarm_id===a.alarm_id)}
+                busy={busy} pending={approvalPending} canDecide={canApprove(user)}
                 onOpenAlarm={openAlarmById} onOpenStand={openStand}/>)}</div>}
         </section>}
-        {tab==='approvals'&&canApprove(user)&&<ApprovalHistory api={api} labels={REPORT_LABELS} onOpenAlarm={openAlarmById}/>}
+        {tab==='approvals'&&canViewApprovals(user)&&<ApprovalHistory api={api} labels={REPORT_LABELS} onOpenAlarm={openAlarmById}/>}
         {tab==='handover'&&<HandoverPanel api={api} user={user} labels={REPORT_LABELS} onOpenAlarm={openAlarmById}/>}
         {tab==='settings'&&<SettingsPanel sound={sound} user={user} api={api} mustChangePassword={Boolean(user?.must_change_password)} onPasswordChanged={()=>setUser(u=>u&&({...u,must_change_password:false}))}/>}
         {tab==='accounts'&&canManageUsers(user)&&<AccountsPanel api={api} labels={REPORT_LABELS} roleLabels={ROLE_LABEL}/>}
@@ -1683,42 +1755,85 @@ function alarmTarget(a) {
   return a?.group_key||'대상 미상';
 }
 
-// 교체 요청 승인 카드 (작업 리더·관리자): 요청 내용 + 사유 입력 + 승인/반려
-const fmtAgo = iso => {
+// 교체 요청 승인 카드 (분야 반장: 승인/반려, 공장 관리자: 조회만)
+// 왼쪽: 무엇을(분야·스탠드·롤) · 누가 · 왜(요청 메모) · 경보 근거 / 오른쪽: 결정 사유 + 승인·반려
+const waitInfo = iso => {
   const t = iso ? new Date(iso).getTime() : NaN;
-  if (!Number.isFinite(t)) return '';
+  if (!Number.isFinite(t)) return null;
   const m = Math.max(0, Math.round((Date.now() - t) / 60000));
-  if (m < 1) return '방금 요청';
-  if (m < 60) return `${m}분째 대기`;
-  const h = Math.floor(m / 60);
-  return h < 24 ? `${h}시간째 대기` : `${Math.floor(h / 24)}일째 대기`;
+  const text = m < 1 ? '방금 요청' : m < 60 ? `${m}분 대기` : m < 1440 ? `${Math.floor(m / 60)}시간 ${m % 60 ? `${m % 60}분 ` : ''}대기` : `${Math.floor(m / 1440)}일 대기`;
+  return {text, tone: m >= 120 ? 'late' : m >= 30 ? 'warn' : 'fresh'};
 };
-function ApprovalCard({item: a, reason, onReason, onDecide, busy, pending, onOpenAlarm, onOpenStand}) {
+// group_key(roll:816, stand:3, coil:2020) → 사람이 읽는 대상 이름
+const groupKeyLabel = key => {
+  const [kind, id] = String(key || '').split(':');
+  if (!id) return key || '';
+  return kind === 'roll' ? `작업롤 ${id}` : kind === 'stand' ? `S${id} 스탠드` : kind === 'coil' ? `코일 ${id}` : key;
+};
+const fmtClockTime = iso => {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  const today = new Date();
+  const sameDay = d.toDateString() === today.toDateString();
+  return sameDay ? `오늘 ${d.toLocaleTimeString('ko-KR', {hour: '2-digit', minute: '2-digit'})}`
+    : d.toLocaleString('ko-KR', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+};
+const APPROVAL_REASON_PRESETS = ['즉시 교체 진행', '다음 정기 정비 때 교체', '추가 점검 후 재요청'];
+function ApprovalCard({item: a, alarm, reason, onReason, onDecide, busy, pending, canDecide=true, onOpenAlarm, onOpenStand}) {
   const stand = a.stand != null && a.stand !== '' ? Number(a.stand) : null;
   const memo = (a.reason || a.memo || '').trim();
   const isBusy = key => pending === `${a.action_id}:${key}`;
-  return <article className={`cg-approval d-${a.domain||'none'}`}>
+  const wait = waitInfo(a.created_at);
+  const who = a.requested_by || a.username || '요청자 미상';
+  const target = groupKeyLabel(a.group_key);
+  // 대상이 스탠드 자체면 'S2 스탠드', 롤·코일이면 'S4 · 작업롤 816' (스탠드를 두 번 쓰지 않게)
+  const title = String(a.group_key||'').startsWith('stand:') || stand==null ? (target||'교체 대상') : `S${stand} · ${target||'교체 대상'}`;
+  const decision = alarm?.summary?.decision;
+  const score = alarm?.summary?.score;
+  const rul = alarm ? rulOf(alarm) : null;
+  const addPreset = text => onReason(reason.trim() ? (reason.includes(text) ? reason : `${reason.trim()} · ${text}`) : text);
+  return <article className={`cg-approval d-${a.domain||'none'}`} aria-label={`경보 #${a.alarm_id} 교체 요청`}>
     <div className="cg-approval-main">
-      <header>
+      <header className="cg-approval-head">
         <span className={`cg-domain-tag d-${a.domain||'none'}`}>{DOMAIN_LABEL[a.domain]||a.domain||'분야 미상'}</span>
-        <button type="button" className="cg-link-chip" title="경보 상세 열기" onClick={()=>onOpenAlarm(a)}>경보 #{a.alarm_id}</button>
-        {stand!=null&&<button type="button" className="cg-link-chip" title={`S${stand} 스탠드 상세로`} onClick={()=>onOpenStand(stand)}>S{stand}</button>}
-        {a.group_key&&<span className="cg-approval-target">{a.group_key}</span>}
-        <span className="cg-approval-age">{fmtAgo(a.created_at)}</span>
+        <h3 className="cg-approval-title">{title} 교체 요청</h3>
+        {wait&&<span className={`cg-approval-wait ${wait.tone}`} title={fmtDate(a.created_at)}><Clock3 size={13} aria-hidden="true"/>{wait.text}</span>}
       </header>
-      <p className="cg-approval-who"><UserCheck size={14} aria-hidden="true"/><b>{a.requested_by||a.username||'요청자 미상'}</b><span>{fmtDate(a.created_at)} 교체 요청</span></p>
-      <blockquote className={memo?'':'empty'}>{memo||'요청 사유가 입력되지 않았습니다.'}</blockquote>
-    </div>
-    <div className="cg-approval-side">
-      <label>
-        <span>승인·반려 사유 <em>(선택)</em></span>
-        <textarea rows={2} maxLength={200} value={reason} onChange={e=>onReason(e.target.value)} placeholder="예: 다음 정기 정비 때 교체" disabled={busy}/>
-      </label>
-      <div className="cg-approval-buttons">
-        <button type="button" className="cg-btn danger" disabled={busy} onClick={()=>onDecide('rejected')}><X size={15} aria-hidden="true"/>{isBusy('rejected')?'처리 중…':'반려'}</button>
-        <button type="button" className="cg-btn primary ok" disabled={busy} onClick={()=>onDecide('approved')}><ShieldCheck size={15} aria-hidden="true"/>{isBusy('approved')?'처리 중…':'승인'}</button>
+
+      <div className="cg-approval-meta">
+        <span className="cg-approval-avatar" aria-hidden="true">{who.slice(0,1).toUpperCase()}</span>
+        <span><b>{who}</b> 요청 <time dateTime={a.created_at}>{fmtClockTime(a.created_at)}</time></span>
+        <span className="cg-approval-links">
+          <button type="button" className="cg-link-chip" title="경보 상세 열기" onClick={()=>onOpenAlarm(a)}>경보 #{a.alarm_id}</button>
+          {stand!=null&&<button type="button" className="cg-link-chip" title={`S${stand} 스탠드 상세로`} onClick={()=>onOpenStand(stand)}>S{stand} 상세</button>}
+        </span>
       </div>
+
+      {memo
+        ?<blockquote className="cg-approval-memo"><MessageSquareText size={14} aria-hidden="true"/><span>{memo}</span></blockquote>
+        :<p className="cg-approval-memo empty"><MessageSquareText size={14} aria-hidden="true"/>요청 메모 없음 · 근거는 경보 상세에서 확인하세요</p>}
+
+      {alarm&&<dl className="cg-approval-facts">
+        <div><dt>최근 판정</dt><dd><span className={`mvp-decision ${decision||''}`}>{DECISION_LABEL[decision]||decision||'—'}</span></dd></div>
+        <div><dt>판정 점수</dt><dd>{fmtNum(score)}</dd></div>
+        <div><dt>남은 코일 (RUL)</dt><dd className={rul!=null&&rul<=10?'hi':''}>{rul==null?'—':`${fmtNum(rul)}코일`}</dd></div>
+        <div><dt>경보 상태</dt><dd>{STATUS_LABEL[alarm.status]||alarm.status||'—'}</dd></div>
+      </dl>}
     </div>
+
+    {!canDecide
+      ?<div className="cg-approval-side readonly"><ShieldCheck size={18} aria-hidden="true"/><p>승인·반려는 <b>{DOMAIN_LABEL[a.domain]||'해당'} 반장</b> 계정에서 할 수 있습니다.</p></div>
+      :<div className="cg-approval-side">
+        <label htmlFor={`cg-approval-reason-${a.action_id}`}>결정 사유 <em>선택 · 반려할 때는 적어 주세요</em></label>
+        <textarea id={`cg-approval-reason-${a.action_id}`} rows={2} maxLength={200} value={reason} onChange={e=>onReason(e.target.value)} placeholder="예: 다음 정기 정비 때 교체" disabled={busy}/>
+        <div className="cg-approval-presets" aria-label="자주 쓰는 사유">
+          {APPROVAL_REASON_PRESETS.map(t=><button type="button" key={t} disabled={busy} onClick={()=>addPreset(t)}>{t}</button>)}
+        </div>
+        <div className="cg-approval-buttons">
+          <button type="button" className="cg-btn danger" disabled={busy} onClick={()=>onDecide('rejected')}><X size={15} aria-hidden="true"/>{isBusy('rejected')?'처리 중…':'반려'}</button>
+          <button type="button" className="cg-btn primary ok" disabled={busy} onClick={()=>onDecide('approved')}><Check size={15} aria-hidden="true"/>{isBusy('approved')?'처리 중…':'승인'}</button>
+        </div>
+      </div>}
   </article>;
 }
 

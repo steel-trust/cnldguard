@@ -189,12 +189,16 @@ def test_replace_request_approval_flow(login, goto):
     pending = lead.get('/api/approvals/pending').json()['items']
     assert any(p['action_id'] == action_id for p in pending)
 
-    # 다른 분야 반장 → 거부, 요청자 본인 → 거부
-    assert login('bearing_lead').post(f'/api/actions/{action_id}/approval', json={'result': 'approved'}).status_code == 409
-    assert eng.post(f'/api/actions/{action_id}/approval', json={'result': 'approved'}).status_code == 409
+    # 다른 분야 반장 → 거부, 요청자 본인(작업자) → 거부, 공장 관리자 → 거부 (반장만 승인)
+    assert login('bearing_lead').post(f'/api/actions/{action_id}/approval', json={'result': 'approved'}).status_code == 403
+    assert eng.post(f'/api/actions/{action_id}/approval', json={'result': 'approved'}).status_code == 403
+    assert login('manager01').post(f'/api/actions/{action_id}/approval', json={'result': 'approved'}).status_code == 403
 
     r = lead.post(f'/api/actions/{action_id}/approval', json={'result': 'approved'})
     assert r.status_code == 201 and r.json()['alarm_status'] == 'done'
+    # 이미 결정한 요청을 다시 누르면 409, 없는 요청은 404
+    assert lead.post(f'/api/actions/{action_id}/approval', json={'result': 'rejected'}).status_code == 409
+    assert lead.post('/api/actions/999999/approval', json={'result': 'approved'}).status_code == 404
 
 
 # ---------- 남은 코일 수(RUL) ----------
@@ -284,3 +288,58 @@ def test_user_create_validates_input(login):
     assert admin.post('/api/users', json={'username': 'x', 'role': 'viewer', 'domains': ['all'], 'password': 'pytest-pw-1'}).status_code == 422
     assert admin.post('/api/users', json={'username': 'pytest_bad', 'role': 'viewer', 'domains': [], 'password': 'pytest-pw-1'}).status_code == 400
     assert admin.post('/api/users', json={'username': 'pytest_bad', 'role': 'viewer', 'domains': ['roll'], 'password': 'pytest-pw-1'}).status_code == 400
+
+
+def test_admin_changes_username_and_password(app_module, login):
+    from fastapi.testclient import TestClient
+    admin = login('admin01')
+    uid = admin.post('/api/users', json={'username': 'pytest_rename', 'role': 'engineer', 'domains': ['workroll'],
+                                         'password': 'pytest-pw-1'}).json()['user_id']
+    # 아이디 변경 → 새 아이디로만 로그인
+    r = admin.patch(f'/api/users/{uid}', json={'username': 'pytest_renamed'})
+    assert r.status_code == 200 and r.json()['username'] == 'pytest_renamed'
+    assert admin.patch(f'/api/users/{uid}', json={'username': 'bearing01'}).status_code == 409      # 중복
+    assert admin.patch(f'/api/users/{uid}', json={'username': 'bad name!'}).status_code == 400      # 형식
+    # 비밀번호 직접 변경 (다음 로그인 때 변경 요구 안 함)
+    r = admin.post(f'/api/users/{uid}/password', json={'new_password': 'pytest-pw-9'})
+    assert r.status_code == 200 and r.json()['must_change_password'] is False
+    assert admin.post(f'/api/users/{uid}/password', json={'new_password': 'onlyletters'}).status_code == 400
+    c = TestClient(app_module.app)
+    assert c.post('/api/auth/login', json={'username': 'pytest_rename', 'password': 'pytest-pw-9'}).status_code == 401
+    r = c.post('/api/auth/login', json={'username': 'pytest_renamed', 'password': 'pytest-pw-9'})
+    assert r.status_code == 200 and r.json()['must_change_password'] is False
+    # 관리자가 아니면 못 바꾼다
+    assert login('operator01').post(f'/api/users/{uid}/password', json={'new_password': 'pytest-pw-8'}).status_code == 403
+    assert login('operator01').patch(f'/api/users/{uid}', json={'username': 'pytest_x'}).status_code == 403
+
+
+def test_admin_changes_apply_to_logged_in_user(app_module, login):
+    """관리자가 바꾼 아이디·역할·분야는 이미 로그인한 사람에게 바로 반영되고, 사용 중지·비밀번호 변경이면 로그인이 끊긴다"""
+    from fastapi.testclient import TestClient
+    admin = login('admin01')
+    uid = admin.post('/api/users', json={'username': 'pytest_live', 'role': 'engineer', 'domains': ['bearing'],
+                                         'password': 'pytest-pw-1'}).json()['user_id']
+    c = TestClient(app_module.app)
+    assert c.post('/api/auth/login', json={'username': 'pytest_live', 'password': 'pytest-pw-1'}).status_code == 200
+
+    admin.patch(f'/api/users/{uid}', json={'username': 'pytest_live2', 'role': 'lead', 'domains': ['workroll']})
+    me = c.get('/api/auth/me').json()
+    assert me['username'] == 'pytest_live2' and me['role'] == 'lead' and me['domains'] == ['workroll']
+
+    admin.post(f'/api/users/{uid}/password', json={'new_password': 'pytest-pw-7'})
+    assert c.get('/api/auth/me').status_code == 401                       # 비밀번호가 바뀌면 기존 로그인 끊김
+    assert c.post('/api/auth/login', json={'username': 'pytest_live2', 'password': 'pytest-pw-7'}).status_code == 200
+    assert c.post('/api/auth/password', json={'current_password': 'pytest-pw-7', 'new_password': 'pytest-pw-6'}).status_code == 200
+    assert c.get('/api/auth/me').status_code == 200                       # 내가 바꾼 비밀번호면 로그인 유지
+
+    admin.patch(f'/api/users/{uid}', json={'active': False})
+    assert c.get('/api/auth/me').status_code == 401                       # 사용 중지 → 끊김
+
+
+def test_login_account_list(app_module, login):
+    from fastapi.testclient import TestClient
+    items = TestClient(app_module.app).get('/api/auth/accounts').json()['items']   # 로그인 전에도 조회
+    names = {i['username']: i for i in items}
+    assert names['workroll_lead']['role'] == 'lead' and names['workroll_lead']['domains'] == ['workroll']
+    assert all(set(i) == {'username', 'role', 'domains'} for i in items)          # 비밀번호 등은 내보내지 않음
+    assert 'pytest_live2' not in names                                            # 사용 중지 계정은 빠짐

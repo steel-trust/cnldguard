@@ -5,6 +5,7 @@
 - 미래 차단: 모든 조회는 재생 위치(row_num) 이하만 돌려준다
 - 정답 라벨은 DB에 없고, 이 API도 다루지 않는다
 """
+import hashlib
 import os
 import re
 import secrets
@@ -40,6 +41,8 @@ SIM_BASE = datetime(2026, 12, 1, 6, 0, tzinfo=timezone(timedelta(hours=9)))
 SIM_STEP = timedelta(minutes=2)                          # 가상 시각: 코일 1개 = 2분 (원본에 시각이 없음)
 ACT_ROLES = {'operator', 'engineer', 'lead', 'manager', 'admin'}   # viewer는 조회만
 MILEAGE_LIMIT = 120.0                                    # 작업롤 마일리지 한계(km). DB 함수 roll_status_asof와 같은 기준
+# 로그인 화면 '계정 빠른 선택'에 실제 계정 목록을 보여 줄지 (시연용 기본 on, 운영에서는 .env에 LOGIN_ACCOUNT_LIST=off)
+LOGIN_ACCOUNT_LIST = os.getenv('LOGIN_ACCOUNT_LIST', 'on').lower() not in ('off', 'false', '0', 'no')
 
 app = FastAPI(
     title='ColdGuard AI API',
@@ -189,11 +192,41 @@ replay = Replay()
 
 
 # ---------- 인증 ----------
+SESSION_USER_SQL = """
+SELECT u.user_id, u.username, u.role, u.password_hash,
+       coalesce(array_agg(s.domain ORDER BY s.domain) FILTER (WHERE s.domain IS NOT NULL), '{}') AS domains
+FROM tcm.app_user u LEFT JOIN tcm.user_scope s USING (user_id)
+WHERE u.user_id = %s AND u.is_active
+GROUP BY u.user_id"""
+
+
+def pw_version(password_hash: str) -> str:
+    """비밀번호가 바뀌었는지 알아보는 표식 (해시의 해시 앞 16자, 원래 해시는 쿠키에 넣지 않는다)"""
+    return hashlib.sha256(password_hash.encode()).hexdigest()[:16]
+
+
+def set_session_user(request: Request, row: dict) -> dict:
+    user = {'user_id': row['user_id'], 'username': row['username'], 'role': row['role'], 'domains': list(row['domains'])}
+    request.session['user'] = user
+    request.session['pwv'] = pw_version(row['password_hash'])
+    return user
+
+
 def current_user(request: Request) -> dict:
+    """요청마다 DB에서 계정을 다시 읽는다 → 관리자가 바꾼 아이디·역할·분야가 바로 반영되고,
+    사용 중지되거나 비밀번호가 바뀐 계정의 기존 로그인은 끊긴다"""
     u = request.session.get('user')
     if not u:
         raise ApiError(401, 'unauthorized', '로그인이 필요합니다')
-    return u
+    with db() as conn:
+        row = conn.execute(SESSION_USER_SQL, (u['user_id'],)).fetchone()
+    if not row or request.session.get('pwv') != pw_version(row['password_hash']):
+        request.session.clear()
+        raise ApiError(401, 'unauthorized', '계정 정보가 바뀌어 다시 로그인해야 합니다')
+    fresh = {'user_id': row['user_id'], 'username': row['username'], 'role': row['role'], 'domains': list(row['domains'])}
+    if fresh != u:
+        request.session['user'] = fresh
+    return fresh
 
 
 def domain_filter(user: dict) -> Optional[list]:
@@ -209,16 +242,27 @@ class LoginIn(BaseModel):
 def login(body: LoginIn, request: Request):
     with db() as conn:
         u = conn.execute(
-            """SELECT u.user_id, u.username, u.role, u.must_change_password,
+            """SELECT u.user_id, u.username, u.role, u.must_change_password, u.password_hash,
                       coalesce(array_agg(s.domain ORDER BY s.domain) FILTER (WHERE s.domain IS NOT NULL), '{}') AS domains
                FROM tcm.app_user u LEFT JOIN tcm.user_scope s USING (user_id)
                WHERE u.username = %s AND u.is_active AND u.password_hash = crypt(%s, u.password_hash)
                GROUP BY u.user_id""", (body.username, body.password)).fetchone()
     if not u:
         raise ApiError(401, 'login_failed', '아이디 또는 비밀번호가 틀렸습니다')
-    user = {'user_id': u['user_id'], 'username': u['username'], 'role': u['role'], 'domains': list(u['domains'])}
-    request.session['user'] = user
+    user = set_session_user(request, u)
     return {**user, 'must_change_password': u['must_change_password']}
+
+
+@app.get('/api/auth/accounts', tags=['인증'], summary='로그인 화면 계정 빠른 선택: 사용 중인 계정 목록 (LOGIN_ACCOUNT_LIST=off면 404)')
+def login_accounts():
+    if not LOGIN_ACCOUNT_LIST:
+        raise ApiError(404, 'not_found', '계정 목록을 공개하지 않습니다')
+    with db() as conn:
+        rows = conn.execute("""SELECT u.username, u.role,
+                                       coalesce(array_agg(s.domain ORDER BY s.domain) FILTER (WHERE s.domain IS NOT NULL), '{}') AS domains
+                                FROM tcm.app_user u LEFT JOIN tcm.user_scope s USING (user_id)
+                                WHERE u.is_active GROUP BY u.user_id ORDER BY u.user_id""").fetchall()
+    return {'items': [{'username': r['username'], 'role': r['role'], 'domains': list(r['domains'])} for r in rows]}
 
 
 @app.get('/api/auth/me', tags=['인증'], summary='API-17 내 정보')
@@ -464,8 +508,22 @@ class ApprovalIn(BaseModel):
 
 @app.post('/api/actions/{action_id}/approval', status_code=201, tags=['승인'], summary='API-07 교체 요청 승인·반려 (같은 분야 반장만)')
 def post_approval(action_id: int, body: ApprovalIn, user: dict = Depends(current_user)):
+    # 최종 판단은 DB 트리거(tcm.fn_approval_apply)가 한다. 여기서는 흔한 경우를 먼저 걸러 알아보기 쉬운 메시지를 준다
+    if user['role'] != 'lead':
+        raise ApiError(403, 'forbidden', '교체 요청 승인·반려는 해당 분야 반장만 할 수 있습니다')
     try:
         with db() as conn:
+            act = conn.execute(
+                """SELECT a.action_type, al.domain, p.action_id IS NOT NULL AS decided
+                   FROM tcm.action a JOIN tcm.alarm al USING (alarm_id)
+                   LEFT JOIN tcm.approval p USING (action_id) WHERE a.action_id = %s""", (action_id,)).fetchone()
+            if not act or act['action_type'] != 'replace_request':
+                raise ApiError(404, 'not_found', '교체 요청을 찾을 수 없습니다')
+            allowed = domain_filter(user)
+            if allowed is not None and act['domain'] not in allowed:
+                raise ApiError(403, 'forbidden', '담당 분야가 아닌 교체 요청입니다')
+            if act['decided']:
+                raise ApiError(409, 'duplicate', '이미 승인·반려된 교체 요청입니다')
             row = conn.execute(
                 """INSERT INTO tcm.approval (action_id, approver_id, result, reason)
                    VALUES (%s, %s, %s, %s) RETURNING approval_id, decided_at""",
@@ -591,6 +649,7 @@ class UserIn(BaseModel):
 
 
 class UserPatch(BaseModel):
+    username: Optional[str] = Field(None, min_length=3, max_length=32, description='아이디 변경')
     role: Optional[Literal['operator', 'engineer', 'lead', 'manager', 'admin', 'viewer']] = None
     domains: Optional[list[str]] = None
     active: Optional[bool] = None
@@ -625,15 +684,20 @@ def users_create(body: UserIn, user: dict = Depends(current_user)):
         raise db_error(e)
 
 
-@app.patch('/api/users/{user_id}', tags=['계정'], summary='역할·담당 분야·사용 여부 변경 (시스템 관리자)')
+@app.patch('/api/users/{user_id}', tags=['계정'], summary='아이디·역할·담당 분야·사용 여부 변경 (시스템 관리자)')
 def users_update(user_id: int, body: UserPatch, user: dict = Depends(current_user)):
     domains = None if body.domains is None else clean_domains(body.domains)
+    new_name = None if body.username is None else body.username.strip()
+    if new_name is not None and not USERNAME_RE.match(new_name):
+        raise ApiError(400, 'invalid_input', '아이디는 영문·숫자·_ . - 3~32자')
     try:
         with db() as conn:
             require_permission(conn, user, 'user.manage')
             target = get_user(conn, user_id)
             if user_id == user['user_id'] and (body.active is False or (body.role and body.role != target['role'])):
                 raise ApiError(409, 'rule_violation', '내 계정의 역할 변경·사용 중지는 다른 관리자가 해야 합니다')
+            if new_name is not None and new_name != target['username']:
+                conn.execute('UPDATE tcm.app_user SET username = %s WHERE user_id = %s', (new_name, user_id))
             if body.role is not None or body.active is not None:
                 conn.execute(
                     """UPDATE tcm.app_user SET role = coalesce(%s, role), is_active = coalesce(%s, is_active)
@@ -643,19 +707,44 @@ def users_update(user_id: int, body: UserPatch, user: dict = Depends(current_use
                 for d in domains:
                     conn.execute('INSERT INTO tcm.user_scope (user_id, domain) VALUES (%s, %s)', (user_id, d))
             return user_out(get_user(conn, user_id))
+    except psycopg.errors.UniqueViolation:
+        raise ApiError(409, 'duplicate', '이미 있는 아이디입니다')
     except psycopg.Error as e:
         raise db_error(e)
 
 
+class UserPasswordIn(BaseModel):
+    new_password: str = Field(min_length=8, max_length=200)
+    must_change: bool = Field(False, description='true면 다음 로그인 때 본인이 비밀번호를 바꾸게 한다')
+
+
+@app.post('/api/users/{user_id}/password', tags=['계정'],
+          summary='비밀번호 직접 변경: 관리자가 정한 새 비밀번호로 바꾼다 (시스템 관리자)')
+def users_set_password(user_id: int, body: UserPasswordIn, request: Request, user: dict = Depends(current_user)):
+    pw = body.new_password
+    if pw.strip() != pw or not any(c.isdigit() for c in pw) or not any(c.isalpha() for c in pw):
+        raise ApiError(400, 'invalid_input', '비밀번호는 8자 이상, 영문과 숫자를 함께 쓰고 앞뒤 공백 없이 입력하세요')
+    with db() as conn:
+        require_permission(conn, user, 'user.manage')
+        target = get_user(conn, user_id)
+        h = conn.execute("""UPDATE tcm.app_user SET password_hash = crypt(%s, gen_salt('bf', 12)), must_change_password = %s
+                            WHERE user_id = %s RETURNING password_hash""", (pw, body.must_change, user_id)).fetchone()
+    if user_id == user['user_id']:
+        request.session['pwv'] = pw_version(h['password_hash'])
+    return {'user_id': user_id, 'username': target['username'], 'must_change_password': body.must_change}
+
+
 @app.post('/api/users/{user_id}/reset-password', tags=['계정'],
           summary='비밀번호 초기화: 임시 비밀번호를 한 번만 돌려주고, 다음 로그인 때 바꾸게 한다')
-def users_reset_password(user_id: int, user: dict = Depends(current_user)):
+def users_reset_password(user_id: int, request: Request, user: dict = Depends(current_user)):
     pw = temp_password()
     with db() as conn:
         require_permission(conn, user, 'user.manage')
         target = get_user(conn, user_id)
-        conn.execute("""UPDATE tcm.app_user SET password_hash = crypt(%s, gen_salt('bf', 12)), must_change_password = true
-                        WHERE user_id = %s""", (pw, user_id))
+        h = conn.execute("""UPDATE tcm.app_user SET password_hash = crypt(%s, gen_salt('bf', 12)), must_change_password = true
+                            WHERE user_id = %s RETURNING password_hash""", (pw, user_id)).fetchone()
+    if user_id == user['user_id']:
+        request.session['pwv'] = pw_version(h['password_hash'])
     return {'user_id': user_id, 'username': target['username'], 'temp_password': pw}
 
 
@@ -665,15 +754,16 @@ class PasswordIn(BaseModel):
 
 
 @app.post('/api/auth/password', tags=['인증'], summary='내 비밀번호 변경 (임시 비밀번호를 받은 뒤 등)')
-def change_password(body: PasswordIn, user: dict = Depends(current_user)):
+def change_password(body: PasswordIn, request: Request, user: dict = Depends(current_user)):
     if body.current_password == body.new_password:
         raise ApiError(400, 'invalid_input', '새 비밀번호가 지금 비밀번호와 같습니다')
     with db() as conn:
         ok = conn.execute("""UPDATE tcm.app_user SET password_hash = crypt(%s, gen_salt('bf', 12)), must_change_password = false
                              WHERE user_id = %s AND is_active AND password_hash = crypt(%s, password_hash)
-                             RETURNING user_id""", (body.new_password, user['user_id'], body.current_password)).fetchone()
+                             RETURNING user_id, password_hash""", (body.new_password, user['user_id'], body.current_password)).fetchone()
     if not ok:
         raise ApiError(400, 'invalid_input', '지금 비밀번호가 틀렸습니다')
+    request.session['pwv'] = pw_version(ok['password_hash'])     # 내 로그인은 유지
     return {'ok': True}
 
 
