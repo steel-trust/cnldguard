@@ -49,9 +49,16 @@ app = FastAPI(
     redoc_url=None,
     openapi_url='/api/openapi.json',
 )
+def session_secret(value: Optional[str]) -> str:
+    """세션 쿠키 서명 키. 없거나(빈 값 포함) 예시값·짧은 값이면 서버를 띄우지 않는다 (쿠키 위조 방지)."""
+    if not value or value in ('dev-only-change-me',) or len(value) < 16:
+        raise RuntimeError('SESSION_SECRET이 없거나 너무 짧습니다 (.env에 16자 이상 무작위 값)')
+    return value
+
+
 app.add_middleware(
     SessionMiddleware,
-    secret_key=os.getenv('SESSION_SECRET', 'dev-only-change-me'),
+    secret_key=session_secret(os.getenv('SESSION_SECRET')),
     session_cookie='cg_session',
     same_site='lax',
     https_only=False,

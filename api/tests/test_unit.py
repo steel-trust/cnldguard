@@ -168,3 +168,15 @@ def test_temp_password_is_alnum_with_letter_and_digit():
     pw = main.temp_password()
     assert len(pw) == 10 and pw.isalnum()
     assert any(c.isdigit() for c in pw) and any(c.isalpha() for c in pw)
+
+
+# ---------- 세션 비밀값 (코드 리뷰 12/10: 비어 있거나 예시값이면 서버가 뜨지 않아야 함) ----------
+@pytest.mark.parametrize('bad', [None, '', 'dev-only-change-me', 'short-secret'])
+def test_session_secret_refuses_missing_or_weak(bad):
+    with pytest.raises(RuntimeError):
+        main.session_secret(bad)
+
+
+def test_session_secret_accepts_long_random_value():
+    v = 'x' * 8 + 'random-secret-value'
+    assert main.session_secret(v) == v

@@ -8,7 +8,7 @@
 - 입력값이 비거나 무한대인 코일만 input_ok=0 -> 그 코일은 hold
 - 모델마다 학습 때의 피처 목록을 모델 자신에게서 읽는다 (분야별 피처가 달라도 됨)
 
-검증: ml/check_fs_v2.py 가 파일 5를 100코일 묶음으로 흘려 clean_v2(한 번에 계산)와 확률이 같은지 본다
+검증: ml/tests/test_fs_v2.py (가짜 데이터, CI) · ml/tests/integration/test_real_v10.py (실제 v10 + 파일 5, 맥 컨테이너)
 """
 from __future__ import annotations
 
