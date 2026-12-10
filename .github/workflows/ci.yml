@@ -52,6 +52,23 @@ jobs:
             exit 1
           fi
 
+  ml-worker-unit:
+    # 모델 파일·DB 없이 도는 단위 테스트 (피처 어댑터, CT 규칙·게이트, 판정기 안전장치)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 코드 받아오기
+        uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 패키지 설치
+        run: pip install -q pytest numpy pandas scikit-learn joblib "psycopg[binary]==3.2.*"
+      - name: ml 단위 테스트
+        run: cd ml && python -m pytest -q
+      - name: 판정기 단위 테스트
+        run: cd worker && python -m pytest -q tests
+
   tests:
     # 일회용 테스트 DB를 띄워 단위·DB·API 테스트를 돌린다 (scripts/run_tests.sh와 같은 방법)
     runs-on: ubuntu-latest
