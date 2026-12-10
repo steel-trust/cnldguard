@@ -726,11 +726,15 @@ function SimCamMeta({info, time, running, meta, embedded, cam, db=null}) {
       <b><i className={running?'on':''} aria-hidden="true"/>{meta.label}</b>
       <span>{running?'재생 중 · 강판이 검사선을 지나는 중':'재생을 누르면 라인이 다시 움직입니다'}</span>
       <dl className="cg-cam-stats">
-        <div><dt>감지 결함</dt><dd>{passed.length}<small>/{events.length}</small></dd></div>
+        {db
+          ? (()=>{const n=standNo(cam.stand); const st=db.items.map(c=>({c,s:c.stands.find(x=>x.stand===n)})).filter(r=>r.s&&r.s.decision!=='normal');
+              return <><div className="ai"><dt>긁힘 보임</dt><dd>{st.length}<small>/{db.items.length}코일</small></dd></div>
+                <div><dt>원인 판정</dt><dd>{st.filter(r=>(r.c.origin_stands||[]).includes(n)).length}</dd></div></>;})()
+          : <div><dt>감지 결함</dt><dd>{passed.length}<small>/{events.length}</small></dd></div>}
         {ai&&<div className="ai"><dt>AI 감지</dt><dd>{aiPassed.length}<small>/{aiEvents.length}</small></dd></div>}
       </dl>
     </div>
-    <div className="cg-cam-list">
+    {!db&&<div className="cg-cam-list">
       <div className="cg-cam-list-head"><small>최근 감지 결함</small><em className="cg-cam-count">이번 바퀴 {passed.length} / {events.length}건</em></div>
       <div className="cg-cam-list-body">
         {recent.length?<ul className="cg-cam-events">
@@ -741,7 +745,7 @@ function SimCamMeta({info, time, running, meta, embedded, cam, db=null}) {
           </li>)}
         </ul>:<p className="cg-cam-list-empty">아직 검사선을 지난 결함이 없습니다.</p>}
       </div>
-    </div>
+    </div>}
     {db&&<SurfaceDbList db={db} stand={cam.stand}/>}
     {!db&&ai&&<div className="cg-cam-list cg-cam-ai">
       <div className="cg-cam-list-head"><small>AI 감지 · {ai.target_ko||'선형 긁힘'}</small><em className="cg-cam-count">이번 바퀴 {aiPassed.length} / {aiEvents.length}건</em></div>
