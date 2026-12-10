@@ -17,6 +17,7 @@ services:
       SEED_USER_PASSWORD: test-seed-pw
       ML_DB_PASSWORD: test-ml-pw
       WORKER_DB_PASSWORD: test-worker-pw
+      CV_DB_PASSWORD: test-cv-pw
     tmpfs:
       - /var/lib/postgresql
     healthcheck:

@@ -88,6 +88,8 @@ jobs:
         run: cd ml && python -m pytest -q
       - name: 판정기 단위 테스트
         run: cd worker && python -m pytest -q tests
+      - name: 표면 판정기(cv-worker) 단위 테스트
+        run: cd cam/worker && python -m pytest -q tests
       - name: 배포 스크립트 테스트 (GitOps pull)
         run: python -m pytest -q deploy/tests
 

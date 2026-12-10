@@ -10,6 +10,7 @@ services:
       SEED_USER_PASSWORD: ${SEED_USER_PASSWORD} 
       ML_DB_PASSWORD: ${ML_DB_PASSWORD:-}          # MLOps 학습·평가 계정 (10_mlops_roles.sh)
       WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:-}  # B안 판정기 계정 (12_bworker_role.sh)
+      CV_DB_PASSWORD: ${CV_DB_PASSWORD:-}          # 표면 판정기 계정 (16_cv_role.sh)
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -85,6 +86,31 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # 표면 판정기 (B안, 카메라 5대 시뮬레이션): 재생 위치를 따라 코일마다 표면 판정 → judgment(surface) → 경보
+  # 켜기: models/cv/ 에 모델, models/cv/videos/ 에 cam_s1~5.mp4, .env 에 CV_DB_PASSWORD → docker compose --profile cam up -d --build
+  # DB 준비(기존 DB): bash scripts/apply_surface_db.sh
+  cv-worker:
+    build:
+      context: ./cam
+      dockerfile: worker/Dockerfile
+    profiles: ["cam"]
+    environment:
+      DB_HOST: db
+      DB_NAME: coldguard
+      DB_USER: coldguard_cv
+      DB_PASSWORD: ${CV_DB_PASSWORD:-}
+      REPLAY_START: "2000"
+      MODEL_STORE: /srv/coldguard/models
+      CV_VIDEO_DIR: /srv/coldguard/models/cv/videos
+      CV_SEC_PER_COIL: ${CV_SEC_PER_COIL:-2.0}
+      CV_THREADS: ${CV_THREADS:-1}
+    volumes:
+      - ./models:/srv/coldguard/models:ro         # 모델·영상 (git 밖). 읽기만
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
   # ── MLOps (Airflow 3 + MLflow) ──
   # CAM-AI: CV 파트 선형 긁힘 모델(ONNX) 추론 API. 대시보드 카메라 화면의 '사진으로 AI 검사'가 쓴다
   # 켜기: 서버 models/cv/ 에 rtdetr_best.onnx(또는 yolo_best.onnx) 두고 docker compose --profile cam up -d --build
@@ -98,7 +124,7 @@ services:
       CAM_AI_THREADS: ${CAM_AI_THREADS:-2}
       CAM_AI_AUTH_URL: http://api:8000/api/auth/me                   # 로그인한 사용자만
     ports:
-      - "8100:8100"          # 로컬 개발(npm run dev)용. 서버에서는 nginx(/api/cam-ai/) 뒤로
+      - "127.0.0.1:8100:8100"   # 로컬 개발(npm run dev)용, 이 컴퓨터에서만. 서버에서는 nginx(/api/cam-ai/) 뒤로
     volumes:
       - ./models/cv:/models:ro
     depends_on:
