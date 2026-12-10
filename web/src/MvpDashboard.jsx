@@ -7,6 +7,7 @@ import {usePushRoute} from './PushSettings.jsx';
 import './apiMvp.css';
 import StandScene3D from './StandScene3D.jsx';
 import SidebarStatus from './SidebarStatus.jsx';
+import CamAiVideo from './CamAiVideo.jsx';
 import './industrialUI.css';
 import './coldguard.css';
 import './shellLayout.css';
@@ -617,7 +618,7 @@ function CamAiUpload() {
       setResult(v);
     } catch (err) { setError(err.message); } finally { setBusy(false); }
   }
-  return <div className="cg-camai">
+  return <><div className="cg-camai">
     <div className="cg-camai-head">
       <div>
         <b>사진으로 AI 검사 · 선형 긁힘</b>
@@ -644,7 +645,9 @@ function CamAiUpload() {
         <span>세로(압연 방향) 긁힘으로 학습한 모델입니다. 다른 결함 종류는 찾지 않습니다.</span>
       </div>}
     </div>}
-  </div>;
+  </div>
+  <CamAiVideo ready={Boolean(health)}/>
+  </>;
 }
 
 function AlarmDetail({alarm,onClose,onNavigate}) {
