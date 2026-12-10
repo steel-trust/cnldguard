@@ -211,14 +211,17 @@ const CAMERA_STATE_META = {
   no_signal: {label:'신호 없음', badgeClass:'off', desc:'모의 영상 스트림 미수신 또는 대기 중'},
 };
 
-function Brand() {
-  return <div className="cg-brand">
+// 좌측 상단 프로젝트명 배너. onClick 을 주면 버튼이 된다 (대시보드: 누르면 통합 모니터링으로)
+function Brand({onClick, title}) {
+  const inner = <>
     <span className="cg-symbol" aria-hidden="true">
       <img className="cg-mark-light" src={LOGO_MARK} alt="" />
       <img className="cg-mark-dark" src={LOGO_MARK_DARK} alt="" onError={e=>{e.currentTarget.onerror=null;e.currentTarget.src=LOGO_MARK;}} />
     </span>
     <div><b>ColdGuard <em>Ai</em></b><small>SteelTrust · Predictive Maintenance</small></div>
-  </div>;
+  </>;
+  if (!onClick) return <div className="cg-brand">{inner}</div>;
+  return <button type="button" className="cg-brand cg-brand-link" onClick={onClick} title={title} aria-label={title}>{inner}</button>;
 }
 
 function ThemeButton({theme, onClick}) {
@@ -1458,7 +1461,7 @@ export default function MvpDashboard() {
 
   return <div className="mvp-shell">
     <header className="mvp-header">
-      <Brand/>
+      <Brand onClick={()=>goTo('overview')} title="통합 모니터링으로 이동"/>
       <div className="mvp-header-actions">
         {selectableDomains.length>1&&<select
           className="mvp-header-domain-select"
