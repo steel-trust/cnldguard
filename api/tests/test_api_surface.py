@@ -36,7 +36,12 @@ def surface(world):
             for stand, dec, sc in [(5, 'watch', 0.61), (4, 'watch', 0.55), (3, 'inspect', 0.7), (2, 'normal', 0.0)]:
                 _put(conn, run, 95, stand, dec, sc, [3])
             _put(conn, run, 120, 5, 'normal', 0.0, [])
-    return True
+        else:   # 같은 DB에서 다시 돌 때: 꺼 둔 테스트 실행을 다시 켠다
+            conn.execute("UPDATE tcm.model_run SET is_active = true WHERE rule_version = 'surface-test-api'")
+    yield True
+    # 다른 테스트(모델 전환 등)는 파일 5의 활성 실행이 설비 4분야뿐이라고 본다 → 끝나면 끈다
+    with _connect(autocommit=True) as conn:
+        conn.execute("UPDATE tcm.model_run SET is_active = false WHERE rule_version = 'surface-test-api'")
 
 
 def coils(client):
