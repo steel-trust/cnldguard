@@ -69,8 +69,10 @@ const DEMO_ACCOUNTS = [
   {id:'admin01', role:'admin', domain:null, label:'시스템 관리자 (계정·재생)', group:'운전·관리'},
 ];
 
-// 로그인 화면 '계정 빠른 선택': 서버의 실제 계정 목록(/api/auth/accounts)으로 만든다.
-// 관리자가 아이디·역할·분야를 바꾸거나 계정을 추가·중지하면 그대로 반영된다. 서버가 목록을 주지 않으면 위 고정 목록을 쓴다.
+// 로그인 화면 '계정 빠른 선택': 서버의 실제 계정 목록(/api/auth/accounts)으로만 만든다.
+// 관리자가 아이디·역할·분야를 바꾸거나 계정을 추가·중지하면 그대로 반영된다.
+// 서버가 목록을 주지 않으면(LOGIN_ACCOUNT_LIST=off) 고정 목록을 보여 주지 않는다: 고정 목록은 바뀐 아이디를 모르기 때문.
+// 위 DEMO_ACCOUNTS 는 기본 계정의 설명 문구를 붙이는 데만 쓴다.
 const ACCOUNT_GROUP = {operator:'운전·관리', manager:'운전·관리', admin:'운전·관리', viewer:'운전·관리', engineer:'분야 담당', lead:'분야 반장'};
 const GROUP_ORDER = ['운전·관리','분야 담당','분야 반장'];
 function accountLabel(role, domains) {
@@ -238,17 +240,52 @@ function Login({onLogin, theme, onTheme, notice}) {
   const [showPassword,setShowPassword]=useState(false);
   const [capsLockOn,setCapsLockOn]=useState(false);
   const [selectedGroup,setSelectedGroup]=useState('전체');
-  const [quickAccounts,setQuickAccounts]=useState(()=>sortQuickAccounts(DEMO_ACCOUNTS));
+  const [quickAccounts,setQuickAccounts]=useState([]);
+  const [quickState,setQuickState]=useState('loading');   // loading | ok | off(서버가 목록 비공개) | error
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const passwordInputRef=useRef(null);
 
+  // 계정 목록은 로그인 화면을 열 때마다, 그리고 창으로 다시 돌아올 때마다 서버에서 새로 받는다
+  // (다른 창·기기에서 관리자가 아이디를 바꿔도 로그인 화면을 새로 고치지 않고 반영)
   useEffect(()=>{
-    const controller=new AbortController();
-    api('/auth/accounts',{signal:controller.signal})
-      .then(v=>{if(Array.isArray(v?.items)&&v.items.length)setQuickAccounts(sortQuickAccounts(toQuickAccounts(v.items)));})
-      .catch(()=>{/* 목록을 주지 않는 서버(LOGIN_ACCOUNT_LIST=off 또는 이전 버전)면 고정 목록 유지 */});
-    return()=>controller.abort();
+    let controller=null;
+    const load=()=>{
+      controller?.abort();
+      const c=new AbortController();
+      controller=c;
+      api('/auth/accounts',{signal:c.signal})
+        .then(v=>{
+          if(c.signal.aborted)return;
+          const items=Array.isArray(v?.items)?v.items:[];
+          const list=sortQuickAccounts(toQuickAccounts(items));
+          setQuickAccounts(list);
+          setQuickState('ok');
+          // 저장해 둔 아이디가 더 이상 없으면(관리자가 바꿈) 입력칸·저장값을 비운다
+          setUsername(prev=>{
+            const name=prev.trim();
+            let saved='';
+            try{saved=localStorage.getItem(REMEMBER_USER_KEY)||'';}catch{}
+            if(!name||name!==saved||list.some(acc=>acc.id===name))return prev;
+            try{localStorage.removeItem(REMEMBER_USER_KEY);}catch{}
+            return '';
+          });
+        })
+        .catch(e=>{
+          if(e?.name==='AbortError'||c.signal.aborted)return;
+          setQuickAccounts([]);
+          setQuickState(e?.status===404?'off':'error');
+        });
+    };
+    load();
+    const onVisible=()=>{if(document.visibilityState==='visible')load();};
+    window.addEventListener('focus',load);
+    document.addEventListener('visibilitychange',onVisible);
+    return()=>{
+      controller?.abort();
+      window.removeEventListener('focus',load);
+      document.removeEventListener('visibilitychange',onVisible);
+    };
   },[]);
 
   const filteredDemoAccounts=useMemo(
@@ -371,7 +408,7 @@ function Login({onLogin, theme, onTheme, notice}) {
           <div>
             <h2>계정 빠른 선택</h2>
           </div>
-          <div className="mvp-demo-tabs">
+          {quickState==='ok'&&<div className="mvp-demo-tabs">
             {['전체','운전·관리','분야 담당','분야 반장'].map(grp=>(
               <button
                 type="button"
@@ -382,8 +419,13 @@ function Login({onLogin, theme, onTheme, notice}) {
                 {grp}
               </button>
             ))}
-          </div>
+          </div>}
         </div>
+        {quickState!=='ok'&&<p className="mvp-demo-empty">{
+          quickState==='loading'?'계정 목록을 불러오는 중…'
+          :quickState==='off'?'이 서버는 로그인 화면에 계정 목록을 공개하지 않습니다. 아이디를 직접 입력하세요.'
+          :'계정 목록을 불러오지 못했습니다. 아이디를 직접 입력하세요.'}</p>}
+        {quickState==='ok'&&!filteredDemoAccounts.length&&<p className="mvp-demo-empty">이 분류에 사용 중인 계정이 없습니다.</p>}
         <div className="mvp-demo-grid">
           {filteredDemoAccounts.map(acc=>(
             <button

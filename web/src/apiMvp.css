@@ -514,3 +514,6 @@
   .mvp-demo-grid { grid-template-columns: 1fr; }
   .mvp-header-domain-select { display: none; }
 }
+
+/* 계정 빠른 선택: 목록이 없을 때 안내 */
+.mvp-demo-empty { margin: 8px 0 0; color: var(--mvp-muted); font-size: 13px; line-height: 1.5; }
