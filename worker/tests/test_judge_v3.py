@@ -101,6 +101,22 @@ def test_baseline_version_recorded():
     assert all(r["features"]["baseline_version"] == "b0" for r in rows)
 
 
+
+def test_learning_flag_recorded_for_new_product():
+    """fs_v2n: 새 제품 학습 중(learning=1)이면 판정 기록에 남겨 화면에서 '새 제품 학습 중'으로 보이게"""
+    feat = _feat()
+    feat["learning"] = [0, 1]
+    ml = _ml(feat, {k: ([0.1, 0.1], [0, 0]) for k in THR})
+    rows = pd.DataFrame(to_judgment_rows(feat, ml, THR))
+    got = rows.groupby("coil_id")["features"].apply(lambda s: {f.get("learning") for f in s})
+    assert got.loc[1000] == {0} and got.loc[1001] == {1}
+
+
+def test_no_learning_column_means_no_flag():
+    feat = _feat()
+    ml = _ml(feat, {k: ([0.1, 0.1], [0, 0]) for k in THR})
+    assert all("learning" not in r["features"] for r in to_judgment_rows(feat, ml, THR))
+
 def test_psi_detects_shift_and_ignores_same():
     import drift as D
     rng = np.random.default_rng(0)

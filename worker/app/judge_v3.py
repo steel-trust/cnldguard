@@ -74,6 +74,8 @@ def to_judgment_rows(feat: pd.DataFrame, ml: pd.DataFrame, thresholds: Mapping[s
         is_new = int(fr["known_product"]) == 0
         common = {"known_product": int(fr["known_product"]), "input_ok": int(fr["input_ok"]),
                   "baseline_version": str(fr["baseline_version"])}
+        if "learning" in f.columns:                 # fs_v2n: 새 제품 학습 중 표시
+            common["learning"] = int(fr["learning"])
         for domain in DOMAINS:
             key = MODEL_KEY[domain]
             p = _num(m.at[i, f"{key}_prob"])
