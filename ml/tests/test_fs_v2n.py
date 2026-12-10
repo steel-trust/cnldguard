@@ -101,3 +101,38 @@ def test_known_products_never_learning(stats):
     raw = coils(50, data_id=5, seed=9, products=PRODUCTS)
     got, state, events = run(raw, stats, 20)
     assert got["learning"].eq(0).all() and events == [] and state["registered"] == {}
+
+
+def test_prev_columns_same_for_any_batch_size(stats):
+    raw = stream()
+    one, _, _ = run(raw, stats, len(raw))
+    prev = [c for c in fb.FEATURES if c.endswith("_prev")]
+    for size in [1, 13, 100]:
+        got, _, _ = run(raw, stats, size)
+        np.testing.assert_allclose(got[prev].to_numpy(float), one[prev].to_numpy(float), rtol=1e-12)
+
+
+def test_state_json_roundtrip_gives_same_features(stats):
+    raw = stream()
+    one, _, _ = run(raw, stats, len(raw))
+    state, parts = fs_v2n.initial_state(), []
+    for i in range(0, len(raw), 13):
+        r = fs_v2n.process_batch(raw.iloc[i:i + 13], state, bundle={"stats": stats})
+        state = json.loads(json.dumps(r["stats"]))
+        parts.append(r["features"])
+    got = pd.concat(parts, ignore_index=True)
+    np.testing.assert_allclose(got[fb.FEATURES].to_numpy(float), one[fb.FEATURES].to_numpy(float), rtol=1e-12)
+
+
+@pytest.mark.parametrize("col", ["force_2", "torque_3", "reduction_1"])
+def test_bad_sensor_in_warmup_is_held_and_not_learned(stats, col):
+    """학습 중 코일에 빈 값이 있으면: 그 코일만 보류, 정상 기준 등록에는 쓰지 않음 (NaN이 기준을 오염시키면 안 됨)"""
+    raw = stream()
+    raw.loc[35, col] = np.nan                                   # 새 제품 6번째 코일
+    got, state, events = run(raw, stats, 13)
+    assert got.at[35, "input_ok"] == 0 and got.at[35, "learning"] == 1
+    assert got.drop(index=35)["input_ok"].eq(1).all()
+    (reg,) = state["registered"].values()
+    assert all(np.isfinite(v[:2]).all() for v in reg.values())
+    assert all(v[2] == W for v in reg.values())                 # 빈 코일은 세지 않고 정상 코일 W개로 등록
+    assert events[0]["coils"] == W

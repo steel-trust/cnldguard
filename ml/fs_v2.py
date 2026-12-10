@@ -5,7 +5,7 @@
   -> process_batch(..., bundle=...)로 받는다. 기준선은 고정이라 묶음마다 바뀌지 않는다
 - DB에 저장하는 상태(JSON)는 직전 코일 값(wr/br/el_max)만: 묶음 경계에서 *_prev가 끊기지 않게
 - 새 제품 보류(hold) 없음 (v2와 같음): 제품 기준선이 없으면 강종 기준선, 그것도 없으면 보정 없이
-- 입력값이 비거나 무한대인 코일만 input_ok=0 -> 그 코일은 hold
+- 입력값이 비거나 무한대인 코일만 input_ok=0 -> 그 코일은 hold (그 코일은 정상 기준 계산에서 빼므로 다른 코일은 그대로 판정)
 - 모델마다 학습 때의 피처 목록을 모델 자신에게서 읽는다 (분야별 피처가 달라도 됨)
 
 검증: ml/tests/test_fs_v2.py (가짜 데이터, CI) · ml/tests/integration/test_real_v10.py (실제 v10 + 파일 5, 맥 컨테이너)
@@ -43,8 +43,29 @@ def _numeric(raw: pd.DataFrame) -> pd.DataFrame:
     skip = set(KEYS) | {c for c in df.columns if c.startswith("roll_id_") or c.startswith("Anomaly_")}
     for c in df.columns:
         if c not in skip:
-            df[c] = pd.to_numeric(df[c], errors="coerce").astype(float)
+            df[c] = pd.to_numeric(df[c], errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
     return df.sort_values(["data_id", "row_num"]).reset_index(drop=True)
+
+
+def _rows_ok(data: pd.DataFrame) -> np.ndarray:
+    """정상 기준(Ridge·압하 모델)에 넣을 입력이 모두 유한한 코일. 하나라도 비면 그 코일은 피처를 만들지 않는다.
+    (sklearn은 NaN이 한 칸만 있어도 묶음 전체를 거부하므로, 미리 빼야 다른 코일이 판정된다)"""
+    with np.errstate(all="ignore"):
+        ok = np.isfinite(data[SPEC].to_numpy(dtype=float)).all(axis=1)
+        for s in ST:
+            for wf in (False, True):
+                ok &= np.isfinite(fb.X_of(data, s, wf).to_numpy(dtype=float)).all(axis=1)
+    return ok
+
+
+def features_of(data: pd.DataFrame, S) -> pd.DataFrame:
+    """fb.make_features를 입력이 성한 코일에만 돌리고, 나머지 코일은 NaN 피처(-> input_ok=0, hold)."""
+    ok = _rows_ok(data)
+    if not ok.any():
+        return pd.DataFrame(np.nan, index=data.index, columns=list(dict.fromkeys(FEATURES + _PREV)))
+    with np.errstate(all="ignore"):
+        f = fb.make_features(data[ok], S)
+    return f.reindex(data.index)
 
 
 def process_batch(raw: pd.DataFrame, stats: Mapping[str, Any], models: Optional[Mapping[str, Any]] = None,
@@ -57,7 +78,7 @@ def process_batch(raw: pd.DataFrame, stats: Mapping[str, Any], models: Optional[
     if df.empty or df.duplicated(["data_id", "row_num"]).any():
         raise ValueError("빈 묶음 또는 중복 코일")
     data = fb.add_common(df)
-    f = fb.make_features(data, bundle["stats"])
+    f = features_of(data, bundle["stats"])
     # 직전 코일 값: 묶음 안에서는 한 칸 밀기, 묶음 첫 코일은 저장된 앞 묶음 마지막 값 (이어질 때만)
     for c in _PREV:
         f[f"{c}_prev"] = f.groupby(data["data_id"])[c].shift(1)

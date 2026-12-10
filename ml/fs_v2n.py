@@ -7,6 +7,7 @@
   - WARMUP코일이 쌓이면 그 코일들의 작업롤 압연력·베어링 토크 잔차(스탠드별) 평균·표준편차를 제품 보정에 등록
     Ridge 회귀·분류 모델은 그대로, 정답 라벨 안 씀 -> 판정기(서버)에서 바로 가능
   - 등록 다음 코일부터 새 보정으로 피처를 만든다 (묶음 크기와 상관없이 같은 결과)
+  - 입력이 빈 코일은 보류(input_ok=0)하고 등록 통계에 세지 않는다 (WARMUP은 성한 코일 수)
   - 상태(JSON): 직전 코일 값(last), 학습 중 제품 누적(pending), 등록한 제품 통계(registered)
 테스트: ml/tests/test_fs_v2n.py
 """
@@ -70,7 +71,12 @@ def process_batch(raw: pd.DataFrame, stats: Mapping[str, Any], models: Optional[
     if df.empty or df.duplicated(["data_id", "row_num"]).any():
         raise ValueError("빈 묶음 또는 중복 코일")
     data = fb.add_common(df)
-    res = _residuals(data, base)
+    ok = fs_v2._rows_ok(data)
+    res = pd.DataFrame(np.nan, index=data.index, columns=_KEYS)
+    if ok.any():
+        with np.errstate(all="ignore"):
+            res.loc[ok] = _residuals(data[ok], base)
+    usable = np.isfinite(res.to_numpy(dtype=float)).all(axis=1)   # 빈 값 코일은 등록 통계에 넣지 않음
 
     # 코일 순서대로: 학습 중 표시, 누적, 등록 시점(그 다음 코일부터 새 보정)
     learning = np.zeros(len(data), int)
@@ -79,6 +85,8 @@ def process_batch(raw: pd.DataFrame, stats: Mapping[str, Any], models: Optional[
         if p in base["products"] or p in st["registered"]:
             continue
         learning[i] = 1
+        if not usable[i]:
+            continue
         acc = st["pending"].setdefault(p, {"n": 0, "sum": {k: 0.0 for k in _KEYS}, "sq": {k: 0.0 for k in _KEYS}})
         acc["n"] += 1
         for k in _KEYS:
@@ -108,7 +116,7 @@ def process_batch(raw: pd.DataFrame, stats: Mapping[str, Any], models: Optional[
         if j > 0:
             reg_so_far[order[j - 1]] = st["registered"][order[j - 1]]
         if lo < hi:
-            parts.append(fb.make_features(data.iloc[lo:hi], _with_registered(base, reg_so_far)))
+            parts.append(fs_v2.features_of(data.iloc[lo:hi], _with_registered(base, reg_so_far)))
     f = pd.concat(parts)
 
     prev = fs_v2._PREV

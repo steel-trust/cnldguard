@@ -119,3 +119,45 @@ def test_predict_multi_output_takes_reduction_output():
     models = {t: Fake(["x"], multi=(t == "reduction")) for t in fb.TYPES}
     out = fs_v2.predict_ml(f, models, {t: 0.5 for t in fb.TYPES})
     assert out["reduction_prob"].tolist() == pytest.approx([0.2, 0.8])   # y_reduction(첫 출력)을 써야 함
+
+
+# ---------- 센서값 하나가 비거나 무한대여도 그 코일만 보류 (12/10 테스트 리뷰에서 발견: 묶음 전체가 죽었음) ----------
+RAW_COLS = [c for c in coils(1).columns if c not in ("data_id", "row_num", "coil_id")]
+UNUSED = {f"gap_{s}" for s in fb.ST}          # 피처에 안 쓰는 열: 비어도 판정에 영향 없음
+NOPREV = [c for c in fb.FEATURES if not c.endswith("_prev")]
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+@pytest.mark.parametrize("col", RAW_COLS)
+def test_one_bad_sensor_value_holds_only_that_coil(stats, col, bad):
+    raw = coils(10, data_id=5, seed=2)
+    good = fs_v2.process_batch(raw, fs_v2.initial_state(), bundle={"stats": stats})["features"]
+    raw.loc[3, col] = bad
+    f = fs_v2.process_batch(raw, fs_v2.initial_state(), bundle={"stats": stats})["features"]   # 예외 없이
+    others = f.index != 3
+    assert f.loc[others, "input_ok"].eq(1).all()
+    np.testing.assert_allclose(f.loc[others, NOPREV].to_numpy(float), good.loc[others, NOPREV].to_numpy(float), rtol=1e-12)
+    assert f.at[3, "input_ok"] == (1 if col in UNUSED else 0)
+
+
+def test_bad_coil_is_held_by_predict(stats):
+    raw = coils(5, data_id=5)
+    raw.loc[1, "force_2"] = np.nan
+    f = fs_v2.process_batch(raw, fs_v2.initial_state(), bundle={"stats": stats})["features"]
+    f["x"] = 0.9
+    out = fs_v2.predict_ml(f, {t: Fake(["x"]) for t in fb.TYPES}, {t: 0.5 for t in fb.TYPES})
+    assert out["workroll_pred"].tolist() == [1, -1, 1, 1, 1]
+
+
+# ---------- 판정기는 상태를 DB(JSON)에 저장했다 다시 읽는다: 그래도 결과가 같아야 ----------
+def test_state_json_roundtrip_gives_same_features(stats):
+    import json
+    raw = coils(250, data_id=5, seed=2)
+    one, _ = run_in_batches(raw, stats, len(raw))
+    state, out = fs_v2.initial_state(), []
+    for i in range(0, len(raw), 37):
+        r = fs_v2.process_batch(raw.iloc[i:i + 37], state, bundle={"stats": stats})
+        state = json.loads(json.dumps(r["stats"]))
+        out.append(r["features"])
+    got = pd.concat(out, ignore_index=True)
+    np.testing.assert_allclose(got[fb.FEATURES].to_numpy(float), one[fb.FEATURES].to_numpy(float), rtol=1e-12)
