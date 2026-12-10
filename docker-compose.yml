@@ -86,6 +86,25 @@ services:
     restart: unless-stopped
 
   # ── MLOps (Airflow 3 + MLflow) ──
+  # CAM-AI: CV 파트 선형 긁힘 모델(ONNX) 추론 API. 대시보드 카메라 화면의 '사진으로 AI 검사'가 쓴다
+  # 켜기: 서버 models/cv/ 에 rtdetr_best.onnx(또는 yolo_best.onnx) 두고 docker compose --profile cam up -d --build
+  cam-ai:
+    build:
+      context: ./cam
+      dockerfile: detector/Dockerfile
+    profiles: ["cam"]
+    environment:
+      CAM_AI_MODEL: /models/${CAM_AI_MODEL_FILE:-rtdetr_best.onnx}   # 서버 CPU가 느리면 yolo_best.onnx (기준값 자동 0.20)
+      CAM_AI_THREADS: ${CAM_AI_THREADS:-2}
+      CAM_AI_AUTH_URL: http://api:8000/api/auth/me                   # 로그인한 사용자만
+    ports:
+      - "8100:8100"          # 로컬 개발(npm run dev)용. 서버에서는 nginx(/api/cam-ai/) 뒤로
+    volumes:
+      - ./models/cv:/models:ro
+    depends_on:
+      - api
+    restart: unless-stopped
+
   # 켜기: docker compose --profile airflow up -d --build
   # 화면: Airflow http://localhost:8081 · MLflow http://localhost:5001  (둘 다 이 컴퓨터에서만. 서버는 SSH 터널)
   airflow-db:

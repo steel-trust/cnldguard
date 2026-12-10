@@ -8,16 +8,21 @@
   - 사진 사이 경계는 밝기를 맞추고 겹쳐서 부드럽게 잇는다 → 하나의 긴 강판처럼 보인다
   - 강판 길이 = 속도 × 영상 길이로 맞춰 끝과 처음이 이어진다 → 반복 재생해도 끊김이 없다
 
-상자는 CR7-DET 라벨(정답)을 그대로 그린 것이다. 모델 판정이 아니므로 화면에도
-'라벨 기준 시뮬레이션'이라고 표시한다. 정형 데이터(데이터셋 5·6)의 정답 라벨과는 무관하다.
+색 상자는 CR7-DET 라벨(정답)을 그대로 그린 것이다. 정형 데이터(데이터셋 5·6)의 정답 라벨과는 무관하다.
+--ai-model 을 주면 CV 파트 선형 긁힘 모델(ONNX)이 검사선 주변을 실제로 추론해서,
+같은 자리에서 연속으로 잡힌 긁힘을 노란 굵은 상자(AI 판정)로 그리고 이벤트 파일에 따로 기록한다 (surface_ai.py).
 
 사용 (저장소 폴더에서, ffmpeg 필요 / pip install opencv-python numpy pillow)
   python cam/surface/make_cr7_inspection_video.py --cr7 경로/CR7-DET
   python cam/surface/make_cr7_inspection_video.py --cr7 경로/CR7-DET --seconds 30 --seed 7
+  # AI 판정 포함 (pip install onnxruntime 추가, 모델은 저장소에 넣지 않는다)
+  python cam/surface/make_cr7_inspection_video.py --cr7 경로/CR7-DET \
+      --ai-model 경로/CV_handover/models/rtdetr_best.onnx --linear-split 경로/CV_handover/split.csv --linear-share 0.4
 
 결과 (기본 web/public/media/ → 대시보드가 /media/... 로 바로 읽는다)
   cam01_surface.mp4          영상 (기본 1280×720, 20fps, H.264, 반복 재생용)
   cam01_surface_events.json  결함이 검사선을 지난 시각·종류·상자 (대시보드 '최근 감지 결함' 목록용)
+                             + "ai": AI 판정 이벤트·라벨 일치 요약 (--ai-model 줬을 때)
 """
 import argparse
 import json
@@ -122,7 +127,7 @@ def clean_tile(im, boxes):
 
 
 # ── 긴 강판 만들기 ─────────────────────────────────────────────────────────
-def build_strip(root: Path, rows: int, defect_every: float, rng: random.Random):
+def build_strip(root: Path, rows: int, defect_every: float, rng: random.Random, linear_allow=None, linear_share=None):
     imgs = sorted((root / "image").glob("*.jpg"))
     by_cls = {c[1]: [] for c in CLASSES}
     clean_pool = []
@@ -131,7 +136,7 @@ def build_strip(root: Path, rows: int, defect_every: float, rng: random.Random):
         prefix = stem.rstrip("0123456789")
         boxes = read_boxes(root / "label" / f"{stem}.txt")
         area = sum(b[3] * b[4] for b in boxes) / (TILE * TILE)
-        if prefix in by_cls and boxes:
+        if prefix in by_cls and boxes and not (prefix == "linear" and linear_allow is not None and p.name not in linear_allow):
             by_cls[prefix].append((p, boxes, area))
         # 정상 표면 재료: 결함이 작고 구멍(펀칭)이 아닌 사진
         if boxes and area < 0.05 and prefix not in ("punching", "macular", "dents"):
@@ -147,6 +152,10 @@ def build_strip(root: Path, rows: int, defect_every: float, rng: random.Random):
     plan = {}
     for i, r in enumerate(slots):
         prefix = order[i % len(order)]
+        if linear_share and by_cls["linear"] and (i >= len(order)) and rng.random() < linear_share:
+            prefix = "linear"           # AI 시연용: 선형 긁힘 칸을 더 자주 (모든 종류 한 번씩은 먼저 나온다)
+        if not by_cls[prefix]:
+            prefix = "linear" if by_cls["linear"] else next(k for k in order if by_cls[k])
         cands = [c for c in by_cls[prefix] if c[2] < 0.35] or by_cls[prefix]
         p, boxes, _ = rng.choice(cands)
         plan[(r, rng.randrange(COLS))] = (p, boxes, prefix)
@@ -207,6 +216,12 @@ def main():
     ap.add_argument("--defect-every", type=float, default=2.4, help="결함 칸 간격(줄). 작을수록 결함이 자주 나옴")
     ap.add_argument("--seed", type=int, default=20261208)
     ap.add_argument("--crf", type=int, default=28)
+    ap.add_argument("--ai-model", help="선형 긁힘 ONNX (rtdetr_best.onnx 또는 yolo_best.onnx). 주면 AI 판정을 영상에 넣는다")
+    ap.add_argument("--ai-conf", type=float, default=None, help="기준값 (기본 RT-DETR 0.50 / YOLO 0.20)")
+    ap.add_argument("--ai-min-hits", type=int, default=2, help="같은 자리에서 몇 번 잡혀야 확정 감지로 볼지")
+    ap.add_argument("--ai-every", type=float, default=0.5, help="추론 간격(초). 판이 이 시간 동안 speed×초 만큼 흐른다")
+    ap.add_argument("--linear-split", help="CV_handover/split.csv. 주면 선형 긁힘 칸은 test 사진만 쓴다 (모델이 학습한 사진 제외)")
+    ap.add_argument("--linear-share", type=float, default=None, help="결함 칸 중 선형 긁힘 비율(0~1). 기본은 7종 돌아가며")
     a = ap.parse_args()
 
     if not shutil.which("ffmpeg"):
@@ -220,7 +235,12 @@ def main():
     frames = int(round(a.seconds * a.fps))
     rows = max(8, round(a.speed * a.seconds / PITCH))
     speed = rows * PITCH / a.seconds       # 정확히 한 바퀴가 영상 길이와 같도록 속도 보정
-    strip, defects, L = build_strip(root, rows, a.defect_every, rng)
+    linear_allow = None
+    if a.linear_split:
+        import csv
+        with open(a.linear_split, encoding="utf-8") as f:
+            linear_allow = {r["file"] for r in csv.DictReader(f) if r["split"].strip() == "test"}
+    strip, defects, L = build_strip(root, rows, a.defect_every, rng, linear_allow, a.linear_share)
     strip2 = np.vstack([strip, strip])     # 끝→처음 이어 보기용
 
     # 결함 묶음(같은 사진·같은 종류)이 검사선을 처음 지나는 시각 → 이벤트
@@ -247,6 +267,38 @@ def main():
     vig[:] = 1.0 - 0.18 * yy ** 2
     blur_k = max(1, int(speed / a.fps * 0.35)) | 1
 
+    def make_view(t, noise_rng):
+        """오버레이 없는 판 화면 (흑백 H×STRIP_W) — AI는 이것만 본다"""
+        off = (L - speed * t) % L
+        o = int(off)
+        view = strip2[o:o + H].astype(np.float32)
+        if blur_k > 1:
+            view = cv2.blur(view, (1, blur_k))
+        view = view * vig + noise_rng.normal(0, 1.6, view.shape).astype(np.float32)
+        return np.clip(view, 0, 255).astype(np.uint8), off
+
+    ai = None
+    if a.ai_model:
+        from surface_ai import SurfaceAI
+        ai = SurfaceAI(a.ai_model, STRIP_W, L, SCAN_Y, conf=a.ai_conf, min_hits=a.ai_min_hits)
+        ai_step = max(1, round(a.ai_every * a.fps))
+        # 반복 재생이므로, 0초에 이미 화면에 있는 긁힘도 '앞 바퀴'에서 본 것으로 이어지게 미리 돌려 둔다
+        wrng = np.random.default_rng(a.seed + 1)
+        warm = int(math.ceil((H / speed) / (ai_step / a.fps)))
+        for k in range(warm, 0, -1):
+            tw = -k * ai_step / a.fps
+            v, off_w = make_view(tw, wrng)
+            ai.infer(v, off_w, tw)
+        ai_name = "RT-DETR-L" if ai.kind == "rtdetr" else "YOLOv8s"
+        print(f"AI 판정: {ai_name} · conf {ai.conf} · 연속 {ai.min_hits}회 · {a.ai_every}초마다 · 조각 {len(ai.xs)}장")
+    AI_COL = (255, 214, 0)
+
+    def ai_visible(tr, t):
+        te = tr["confirm_t"] % a.seconds
+        if tr["confirm_t"] < 0:          # 앞 바퀴에서 확정 → 영상 처음부터 보이고, 끝무렵 같은 시각부터 다시 보인다
+            return t >= te or t < a.seconds / 2
+        return t >= tr["confirm_t"]
+
     cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
            "-r", str(a.fps), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", str(a.crf),
            "-pix_fmt", "yuv420p", "-g", str(a.fps * 2), "-movflags", "+faststart",
@@ -256,13 +308,9 @@ def main():
 
     for fi in range(frames):
         t = fi / a.fps
-        off = (L - speed * t) % L
-        o = int(off)
-        view = strip2[o:o + H].astype(np.float32)
-        if blur_k > 1:
-            view = cv2.blur(view, (1, blur_k))
-        view = view * vig + nrng.normal(0, 1.6, view.shape).astype(np.float32)
-        view = np.clip(view, 0, 255).astype(np.uint8)
+        view, off = make_view(t, nrng)
+        if ai is not None and fi % ai_step == 0:
+            ai.infer(view, off, t)
 
         frame = bg.copy()
         frame[:, STRIP_X:STRIP_X + STRIP_W] = cv2.cvtColor(view, cv2.COLOR_GRAY2RGB)
@@ -302,6 +350,30 @@ def main():
                 d.rectangle([lx, ty, lx + tw + 12, ty + 21], fill=col + (230,))
                 d.text((lx + 6, ty + 1), label, font=f_small, fill=(10, 14, 20))
 
+        # AI 판정 상자 (노란 굵은 상자 + 점수). 라벨 이름표와 겹치지 않게 이름표는 상자 오른쪽에
+        ai_now, ai_tags = [], []
+        if ai is not None:
+            for tr in ai.confirmed():
+                if not ai_visible(tr, t):
+                    continue
+                x1, y1, x2, y2 = tr["box"]
+                for wrap in (-L, 0, L):
+                    sy1, sy2 = y1 + wrap - off, y2 + wrap - off
+                    if sy2 < 0 or sy1 > H:
+                        continue
+                    bx = [STRIP_X + x1 - 5, sy1 - 5, STRIP_X + x2 + 5, sy2 + 5]
+                    d.rectangle(bx, outline=AI_COL + (255,), width=3)
+                    lab = f"AI 긁힘 {tr['score'] * 100:.0f}%"
+                    tw = d.textlength(lab, font=f_small)
+                    lx = bx[2] + 4 if bx[2] + tw + 16 < STRIP_X + STRIP_W else bx[0] - tw - 16
+                    ly = min(max(50, bx[1]), H - 60)
+                    while any(lx < r[2] and lx + tw + 12 > r[0] and ly < r[3] and ly + 21 > r[1] for r in ai_tags) and ly < H - 60:
+                        ly += 24                       # 이름표끼리 겹치면 아래로 비킨다
+                    ai_tags.append((lx, ly, lx + tw + 12, ly + 21))
+                    d.rectangle([lx, ly, lx + tw + 12, ly + 21], fill=AI_COL + (235,))
+                    d.text((lx + 6, ly + 1), lab, font=f_small, fill=(10, 14, 20))
+                    ai_now.append(tr)
+
         # 누적 건수 (이번 바퀴에서 지금까지 지난 이벤트)
         for k in counts:
             counts[k] = 0
@@ -319,13 +391,21 @@ def main():
 
         # 왼쪽: 종류별 누적
         px, py = 16, 70
-        d.rounded_rectangle([px - 6, py - 10, STRIP_X - 22, py + 30 + 26 * len(CLASSES)], 10, fill=(8, 14, 22, 190))
+        d.rounded_rectangle([px - 6, py - 10, STRIP_X - 22, py + 30 + 26 * len(CLASSES) + (60 if ai else 0)], 10, fill=(8, 14, 22, 190))
         d.text((px, py - 4), "결함 종류 · 누적", font=f_small, fill=(150, 170, 190))
         for i, (cid, _, ko, col) in enumerate(CLASSES):
             yy0 = py + 24 + i * 26
             d.rectangle([px, yy0 + 4, px + 12, yy0 + 16], fill=col)
             d.text((px + 20, yy0), ko, font=f_small, fill=(220, 228, 236))
             d.text((STRIP_X - 60, yy0), f"{counts[cid]:>3}", font=f_small, fill=(232, 240, 248))
+        if ai is not None:
+            yy0 = py + 24 + len(CLASSES) * 26 + 8
+            n_ai = sum(1 for tr in ai.confirmed() if 0 <= tr["confirm_t"] <= t)
+            d.line([px, yy0 - 4, STRIP_X - 30, yy0 - 4], fill=(60, 72, 86), width=1)
+            d.rectangle([px - 1, yy0 + 3, px + 13, yy0 + 17], outline=AI_COL, width=3)
+            d.text((px + 20, yy0), f"AI 선형 긁힘", font=f_small, fill=AI_COL)
+            d.text((STRIP_X - 60, yy0), f"{n_ai:>3}", font=f_small, fill=AI_COL)
+            d.text((px + 20, yy0 + 22), f"{ai_name} · {ai.conf:.2f}", font=f_small, fill=(150, 170, 190))
 
         # 오른쪽: 최근 감지
         rx = STRIP_X + STRIP_W + 22
@@ -347,9 +427,20 @@ def main():
             d.rounded_rectangle([bx, H - 118, bx + tw + 36, H - 70], 12, fill=(8, 14, 22, 220), outline=col + (255,), width=2)
             d.text((bx + 18, H - 114), msg, font=f_big, fill=col)
 
+        if ai is not None:
+            fresh = [tr for tr in ai.confirmed() if 0 <= t - tr["confirm_t"] < 1.2]
+            if fresh:
+                tr = max(fresh, key=lambda x: x["confirm_t"])
+                msg = f"AI 감지 · 선형 긁힘 {tr['score'] * 100:.0f}%"
+                tw = d.textlength(msg, font=f_hud)
+                bx = (W - tw) // 2 - 14
+                d.rounded_rectangle([bx, 58, bx + tw + 28, 92], 10, fill=(8, 14, 22, 225), outline=AI_COL + (255,), width=2)
+                d.text((bx + 14, 64), msg, font=f_hud, fill=AI_COL)
+
         # 아래쪽 안내
         d.rectangle([0, H - 34, W, H], fill=(8, 14, 22, 215))
-        d.text((16, H - 28), "시뮬레이션 영상 · CR7-DET 사진·라벨 기준 (모델 판정 아님)", font=f_small, fill=(150, 170, 190))
+        d.text((16, H - 28), "시뮬레이션 영상 · 색 상자 = CR7-DET 라벨 · 노란 굵은 상자 = AI 모델 판정(선형 긁힘)" if ai
+               else "시뮬레이션 영상 · CR7-DET 사진·라벨 기준 (모델 판정 아님)", font=f_small, fill=(150, 170, 190))
         d.text((W - 300, H - 28), f"화면 결함 {seen_now}개 · 이번 바퀴 {len(past)}건", font=f_small, fill=(150, 170, 190))
 
         proc.stdin.write(np.asarray(img.convert("RGB")).tobytes())
@@ -362,6 +453,20 @@ def main():
             "note": "상자는 CR7-DET 라벨을 그린 것 (모델 판정 아님)",
             "classes": [{"id": c[0], "en": CLS_EN[c[0]], "ko": c[2], "color": "#%02x%02x%02x" % c[3]} for c in CLASSES],
             "events": events}
+    if ai is not None:
+        label_boxes = [[sx, sy, sx + bw, sy + bh] for (sy, sx, bw, bh, k, *_r) in defects if k == 5]
+        summary = ai.match_labels(label_boxes)
+        ai_events = sorted(({"t": round(tr["confirm_t"] % a.seconds, 2), "score": round(tr["score"], 3),
+                             "label_match": tr["label_match"], "hits": tr["hits"],
+                             "box": [round(v - (L if tr["box"][1] >= L else 0), 1) for v in tr["box"]]}
+                            for tr in ai.confirmed()), key=lambda e: e["t"])
+        meta["note"] = "색 상자는 CR7-DET 라벨, 노란 상자는 AI 모델(선형 긁힘) 판정"
+        meta["ai"] = {"model": ai_name, "file": Path(a.ai_model).name, "kind": ai.kind, "target": "linear",
+                      "target_ko": "선형 긁힘", "conf": ai.conf, "min_hits": ai.min_hits, "every_s": a.ai_every,
+                      "linear_from": "test split only" if linear_allow is not None else "all",
+                      "summary": summary, "events": ai_events}
+        print(f"AI 요약: 라벨 긁힘 상자 {summary['label_boxes']}개 중 {summary['label_found']}개 감지 · "
+              f"AI 확정 {summary['ai_events']}건 중 라벨 일치 {summary['ai_match']}건")
     (out / f"{a.name}_events.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     mp4 = out / f"{a.name}.mp4"
     print(f"영상 {mp4} ({mp4.stat().st_size / 1e6:.1f} MB, {frames}프레임) · 결함 이벤트 {len(events)}건")
