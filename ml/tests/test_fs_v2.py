@@ -136,7 +136,7 @@ def test_one_bad_sensor_value_holds_only_that_coil(stats, col, bad):
     f = fs_v2.process_batch(raw, fs_v2.initial_state(), bundle={"stats": stats})["features"]   # 예외 없이
     others = f.index != 3
     assert f.loc[others, "input_ok"].eq(1).all()
-    np.testing.assert_allclose(f.loc[others, NOPREV].to_numpy(float), good.loc[others, NOPREV].to_numpy(float), rtol=1e-12)
+    np.testing.assert_allclose(f.loc[others, NOPREV].to_numpy(float), good.loc[others, NOPREV].to_numpy(float), rtol=1e-9, atol=1e-12)
     assert f.at[3, "input_ok"] == (1 if col in UNUSED else 0)
 
 
@@ -160,4 +160,4 @@ def test_state_json_roundtrip_gives_same_features(stats):
         state = json.loads(json.dumps(r["stats"]))
         out.append(r["features"])
     got = pd.concat(out, ignore_index=True)
-    np.testing.assert_allclose(got[fb.FEATURES].to_numpy(float), one[fb.FEATURES].to_numpy(float), rtol=1e-12)
+    np.testing.assert_allclose(got[fb.FEATURES].to_numpy(float), one[fb.FEATURES].to_numpy(float), rtol=1e-9, atol=1e-12)

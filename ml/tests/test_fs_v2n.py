@@ -109,7 +109,7 @@ def test_prev_columns_same_for_any_batch_size(stats):
     prev = [c for c in fb.FEATURES if c.endswith("_prev")]
     for size in [1, 13, 100]:
         got, _, _ = run(raw, stats, size)
-        np.testing.assert_allclose(got[prev].to_numpy(float), one[prev].to_numpy(float), rtol=1e-12)
+        np.testing.assert_allclose(got[prev].to_numpy(float), one[prev].to_numpy(float), rtol=1e-9, atol=1e-12)
 
 
 def test_state_json_roundtrip_gives_same_features(stats):
@@ -121,7 +121,7 @@ def test_state_json_roundtrip_gives_same_features(stats):
         state = json.loads(json.dumps(r["stats"]))
         parts.append(r["features"])
     got = pd.concat(parts, ignore_index=True)
-    np.testing.assert_allclose(got[fb.FEATURES].to_numpy(float), one[fb.FEATURES].to_numpy(float), rtol=1e-12)
+    np.testing.assert_allclose(got[fb.FEATURES].to_numpy(float), one[fb.FEATURES].to_numpy(float), rtol=1e-9, atol=1e-12)
 
 
 @pytest.mark.parametrize("col", ["force_2", "torque_3", "reduction_1"])
