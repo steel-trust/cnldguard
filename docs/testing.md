@@ -11,6 +11,7 @@
 | [`ml/tests/integration/`](../ml/tests/integration) | 모델 통합 | 실제 v10 모델로 판정기 방식(100코일 묶음) = 한 번에 계산 | 맥 airflow 컨테이너 |
 | [`worker/tests/`](../worker/tests) | 단위 | 판정기 안전장치(승인 모델·sha256·저장소 밖 파일 거부), 판정 행 만들기 | CI |
 | [`api/tests/`](../api/tests) | 단위·DB·시나리오 | 로그인·권한, 재생 위치 이후 미래 데이터 차단, 경보·조치·승인, 모델 전환 | CI (일회용 테스트 DB) |
+| [`deploy/tests/`](../deploy/tests) | 배포 스크립트 | pull 방식 자동 배포: 새 커밋 적용, 손으로 바꾼 파일·DB 변경 시 멈춤, health 실패 시 되돌림, 꺼진 컨테이너 다시 띄움 | CI (가짜 git·docker) |
 | [`airflow/tests/`](../airflow/tests) | 파이프라인 | DAG 읽기, 재학습 → 게이트 → **사람 승인** → 교체 순서 | 맥 airflow 컨테이너 |
 
 **데이터 누수 검사** [`ml/tests/test_leakage.py`](../ml/tests/test_leakage.py): 선정 모델(v10)은 원본 CSV에서 정답 컬럼을 지운 뒤 피처를 만든다(X/Y 파일 분리 아님). 그래서 정답이 없을 때·정답 A·정답 B 세 경우의 피처, 새 제품 등록 통계, 학습 정상 기준(Ridge·제품 보정)이 완전히 같은지 확인한다. 피처에 정답을 일부러 섞으면 실패하는 것까지 확인함.
@@ -29,6 +30,7 @@
 | 5 | 세션 비밀값 검사 | `api/tests/test_unit.py` `test_session_secret_*` | `api/app/main.py` `session_secret` |
 | 6 | 새 제품 자동 등록 | `ml/tests/test_fs_v2n.py` | `ml/fs_v2n.py` |
 | 7 | 빈 센서값 버그 (51열 × 빈 값·무한대, 86개 실패에서 시작) | `test_one_bad_sensor_value_holds_only_that_coil`, `test_bad_coil_is_held_by_predict`, `test_bad_sensor_in_warmup_is_held_and_not_learned` | `ml/fs_v2.py` `features_of`, `ml/fs_v2n.py` |
+| 8 | pull 방식 자동 배포 (9개 실패에서 시작, 되돌린 커밋 반복 배포 막기 1개 추가) | `deploy/tests/test_gitops_pull.py` | `scripts/gitops_pull.sh` |
 
 나머지 테스트는 이미 있던 코드의 동작을 고정한 특성 테스트다 (예: 묶음으로 끊어도 결과 동일, 승인 안 된 모델은 열지 않음).
 

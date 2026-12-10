@@ -1,0 +1,11 @@
+# 부팅 2분 뒤 한 번 (꺼진 컨테이너 다시 띄움), 그 뒤 3분마다
+[Unit]
+Description=ColdGuard GitOps pull 3분마다
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=3min
+Unit=coldguard-gitops.service
+
+[Install]
+WantedBy=timers.target
