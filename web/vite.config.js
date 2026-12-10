@@ -20,6 +20,8 @@ export default defineConfig(({ mode }) => {
             // Tailscale 주소(https://xxx.ts.net)로 접속할 때 Vite 의 Host 차단 방지 (IP 접속은 원래 허용)
             allowedHosts: ['localhost', '.ts.net'],
             proxy: {
+                // CAM-AI(선형 긁힘 추론)는 별도 컨테이너(8100). '/api' 보다 먼저 와야 한다
+                '/api/cam-ai': { target: env.VITE_CAM_AI_TARGET || 'http://127.0.0.1:8100', changeOrigin: true },
                 '/api': proxyTo,
                 '/cam': proxyTo,
             },

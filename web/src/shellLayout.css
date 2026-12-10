@@ -376,6 +376,47 @@ html:has(.mvp-shell) { scrollbar-width: thin; scrollbar-color: #7cc4ff33 transpa
 .mvp-shell .cg-cam-events li b { font-size: 12.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mvp-shell .cg-cam-events li span { font-variant-numeric: tabular-nums; }
 .mvp-shell .cg-cam-events li.fresh { border-color: #7cc4ff55; background: #7cc4ff12; animation: cg-fade-in .25s var(--cg-ease); }
+/* AI 판정 (CV 선형 긁힘 모델) — 영상 속 노란 굵은 상자와 같은 색 */
+.mvp-shell .cg-ai-badge {
+  display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px;
+  font-size: 11px; font-weight: 700; color: #ffd600; background: #ffd6001a; border: 1px solid #ffd60055;
+}
+.mvp-shell .cg-cam-events li.ai i { background: transparent; border: 2px solid #ffd600; border-radius: 2px; }
+.mvp-shell .cg-cam-events li.ai.fresh { border-color: #ffd60066; background: #ffd60012; }
+.mvp-shell .cg-cam-events li .cg-ai-ok, .mvp-shell .cg-cam-events li .cg-ai-ng { font-size: 11px; font-weight: 600; margin-left: 6px; }
+.mvp-shell .cg-cam-events li .cg-ai-ok { color: #3fd2b5; }
+.mvp-shell .cg-cam-events li .cg-ai-ng { color: var(--mvp-muted); }
+.mvp-shell .cg-camai { margin-top: 12px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--cg-glass-border, #ffffff1a); background: var(--mvp-panel2, transparent); display: grid; gap: 10px; }
+.mvp-shell .cg-camai-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.mvp-shell .cg-camai-head b { display: block; font-size: 13px; }
+.mvp-shell .cg-camai-head small { color: var(--mvp-muted); font-size: 11.5px; }
+.mvp-shell .cg-camai-head label.disabled { opacity: .5; pointer-events: none; }
+.mvp-shell .cg-camai-body { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: 14px; align-items: start; }
+.mvp-shell .cg-camai-img { position: relative; line-height: 0; border-radius: 8px; overflow: hidden; background: #0e141c; }
+.mvp-shell .cg-camai-img img { width: 100%; height: auto; display: block; }
+.mvp-shell .cg-camai-box { position: absolute; border: 2px solid #ffd600; box-shadow: 0 0 0 1px #0008; }
+.mvp-shell .cg-camai-box em { position: absolute; left: 100%; top: 0; margin-left: 3px; padding: 1px 4px; border-radius: 4px; font: 700 10.5px/1.3 inherit; font-style: normal; color: #0a0e14; background: #ffd600; white-space: nowrap; line-height: 1.3; }
+.mvp-shell .cg-camai-sum { display: grid; gap: 4px; font-size: 12.5px; }
+.mvp-shell .cg-camai-sum span { color: var(--mvp-muted); font-size: 11.5px; }
+@media (max-width: 720px) { .mvp-shell .cg-camai-body { grid-template-columns: minmax(0, 1fr); } }
+.mvp-shell .cg-camai-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; }
+.mvp-shell .cg-camai-tools label { display: inline-flex; align-items: center; gap: 4px; color: var(--mvp-muted); }
+.mvp-shell .cg-camai-tools input[type=number] { width: 64px; height: 30px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--cg-glass-border, #ffffff26); background: transparent; color: inherit; }
+.mvp-shell .cg-camai-tools .cg-btn.active { border-color: #ffd60099; color: #ffd600; }
+.mvp-shell .cg-camai-sep { width: 1px; height: 22px; background: var(--cg-glass-border, #ffffff26); margin: 0 4px; }
+.mvp-shell .cg-camai-vgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.mvp-shell .cg-camai-vgrid video, .mvp-shell .cg-camai-canvas { width: 100%; max-height: 420px; object-fit: contain; background: #0e141c; border-radius: 8px; display: block; }
+.mvp-shell .cg-camai-cap { display: block; color: var(--mvp-muted); font-size: 11.5px; margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvp-shell .cg-camai-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.mvp-shell .cg-camai-stats > div { display: grid; gap: 2px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--cg-glass-border, #ffffff1a); }
+.mvp-shell .cg-camai-stats small, .mvp-shell .cg-camai-stats span { color: var(--mvp-muted); font-size: 11.5px; }
+.mvp-shell .cg-camai-table { max-height: 260px; overflow: auto; border-radius: 10px; border: 1px solid var(--cg-glass-border, #ffffff1a); }
+.mvp-shell .cg-camai-table table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.mvp-shell .cg-camai-table th, .mvp-shell .cg-camai-table td { padding: 4px 10px; text-align: left; border-bottom: 1px solid #ffffff0d; }
+.mvp-shell .cg-camai-table th { position: sticky; top: 0; background: var(--mvp-panel2, #111a24); color: var(--mvp-muted); font-weight: 600; }
+.mvp-shell .cg-camai-table tr { cursor: pointer; }
+.mvp-shell .cg-camai-table tr.hit td { color: #ffd600; }
+@media (max-width: 720px) { .mvp-shell .cg-camai-vgrid, .mvp-shell .cg-camai-stats { grid-template-columns: minmax(0, 1fr); } }
 /* 시뮬레이션 영상은 화면 안 글자가 작아 영상 칸을 넓게 */
 .mvp-shell .mvp-camera-panel .mvp-camera-body.cg-cam-sim { grid-template-columns: minmax(0, 2.3fr) minmax(240px, 1fr); }
 .mvp-shell .mvp-camera-body.cg-cam-sim .mvp-camera-viewport { aspect-ratio: 16 / 9; min-height: 0; }

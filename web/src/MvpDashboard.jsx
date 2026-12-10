@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Activity, AlertTriangle, ArrowRight, BarChart3, Bell, Check, ClipboardList, Clock3, MessageSquareText, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
+import {Activity, AlertTriangle, ArrowRight, BarChart3, Bell, Check, ClipboardList, Clock3, MessageSquareText, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, ImageUp, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
 import { useAlarmSound } from './useAlarmSound.js';
 import ReportsPanel from './ReportsPanel.jsx';
 import {AccountsPanel, ApprovalHistory, DemoScenarios, HandoverPanel, LifecycleTimeline, MethodCompare, SettingsPanel} from './ExtraPanels.jsx';
@@ -7,6 +7,7 @@ import {usePushRoute} from './PushSettings.jsx';
 import './apiMvp.css';
 import StandScene3D from './StandScene3D.jsx';
 import SidebarStatus from './SidebarStatus.jsx';
+import CamAiVideo from './CamAiVideo.jsx';
 import './industrialUI.css';
 import './coldguard.css';
 import './shellLayout.css';
@@ -466,12 +467,19 @@ function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded
   const recent = passed.slice(-5).reverse();
   const lastEvent = passed[passed.length - 1] || null;
   const colorOf = id => simInfo?.classes?.find(c => c.id === id)?.color || 'var(--mvp-accent)';
+  // AI 판정 (CV 파트 선형 긁힘 모델) — 영상 생성 때 --ai-model 로 미리 추론해 events.json 의 ai 에 담겨 있다
+  const ai = simInfo?.ai || null;
+  const aiEvents = ai?.events || [];
+  const aiPassed = aiEvents.filter(e => e.t <= videoTime);
+  const aiRecent = aiPassed.slice(-4).reverse();
+  const aiLast = aiPassed[aiPassed.length - 1] || null;
 
   const badge = <span className={`mvp-cam-badge ${meta.badgeClass}`}>
     {stateKey==='running'?<Video size={13}/>:<VideoOff size={13}/>}
     {meta.label}
   </span>;
   const simBadge = simulated && <span className="cg-sim-badge" title="실제 카메라 대신 CR7-DET 사진·라벨로 만든 영상입니다">시뮬레이션</span>;
+  const aiBadge = simulated && ai && <span className="cg-ai-badge" title={`${ai.model} · 기준값 ${ai.conf} · 같은 자리 연속 ${ai.min_hits}회 감지 시 확정`}>AI {ai.model}</span>;
   const body = <div className={'mvp-camera-body'+(simulated?' cg-cam-sim':'')}>
       <div className="mvp-camera-viewport">
         <video
@@ -512,9 +520,22 @@ function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded
             </li>)}
           </ul>:<span>아직 검사선을 지난 결함이 없습니다.</span>}
         </div>
+        {ai&&<div className="cg-cam-ai">
+          <small>AI 감지 · {ai.target_ko||'선형 긁힘'} <em className="cg-cam-count">이번 바퀴 {aiPassed.length} / {aiEvents.length}건</em></small>
+          {aiRecent.length?<ul className="cg-cam-events">
+            {aiRecent.map((e,i)=><li key={`ai-${e.t}-${i}`} className={i===0&&aiLast&&videoTime-aiLast.t<2?'fresh ai':'ai'}>
+              <i aria-hidden="true"/>
+              <b>{Math.round(e.score*100)}% {e.label_match?<span className="cg-ai-ok">라벨 일치</span>:<span className="cg-ai-ng">라벨 없음</span>}</b>
+              <span>{fmtClock(e.t)}</span>
+            </li>)}
+          </ul>:<span>아직 AI가 확정한 긁힘이 없습니다.</span>}
+          {!embedded&&ai.summary&&<span>영상 전체: 라벨 긁힘 {ai.summary.label_boxes}개 중 {ai.summary.label_found}개 감지 · AI {ai.summary.ai_events}건 중 {ai.summary.ai_match}건 라벨 일치</span>}
+        </div>}
         {!embedded&&<div>
           <small>영상 출처</small>
-          <span>CR7-DET 냉연 강판 표면 결함 사진·라벨로 만든 시뮬레이션입니다. 상자는 데이터셋 라벨이며 모델 판정이 아닙니다.</span>
+          <span>{ai
+            ?`CR7-DET 냉연 강판 표면 결함 사진으로 만든 시뮬레이션입니다. 색 상자는 데이터셋 라벨, 노란 굵은 상자는 AI(${ai.model}) 판정입니다. AI는 선형 긁힘만 찾습니다.`
+            :'CR7-DET 냉연 강판 표면 결함 사진·라벨로 만든 시뮬레이션입니다. 상자는 데이터셋 라벨이며 모델 판정이 아닙니다.'}</span>
         </div>}
       </div>:<div className="mvp-camera-meta">
         <div>
@@ -539,6 +560,7 @@ function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded
       <span className="mvp-camera-embedded-title"><Camera size={15} aria-hidden="true"/> {title}</span>
       <div className="mvp-camera-badges">
         {simBadge}
+        {aiBadge}
         {badge}
         <button type="button" className="cg-btn sm icon" onClick={()=>setReloadTick(t=>t+1)} aria-label="영상 재연결" title="영상 재연결"><RefreshCw size={15} aria-hidden="true"/></button>
         {onOpenFull&&<button type="button" className="cg-btn sm icon" onClick={onOpenFull} aria-label="카메라 화면 크게 보기" title="크게 보기"><Maximize2 size={15} aria-hidden="true"/></button>}
@@ -555,6 +577,7 @@ function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded
       </div>
       <div className="mvp-camera-badges">
         {simBadge}
+        {aiBadge}
         {badge}
         <button type="button" className="cg-btn sm" onClick={()=>setReloadTick(t=>t+1)}><RefreshCw size={14} aria-hidden="true"/>영상 재연결</button>
         {compact&&onOpenFull&&<button type="button" className="cg-btn sm" onClick={onOpenFull}><Maximize2 size={14} aria-hidden="true"/>확대 보기</button>}
@@ -562,7 +585,69 @@ function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded
     </div>
 
     {body}
+    {!compact&&<CamAiUpload/>}
   </section>;
+}
+
+// 사진으로 AI 검사: CAM-AI 컨테이너(/api/cam-ai, compose 프로필 cam)에 사진 1장을 보내 선형 긁힘 상자를 받는다
+function CamAiUpload() {
+  const [health, setHealth] = useState(null);       // null=확인 중, false=꺼짐
+  const [result, setResult] = useState(null);
+  const [preview, setPreview] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(()=>{
+    const controller = new AbortController();
+    fetch(`${API}/cam-ai/health`, {credentials:'include', cache:'no-store', signal:controller.signal})
+      .then(r => (r.ok ? r.json() : false)).then(v => setHealth(v && v.ready ? v : false))
+      .catch(e => { if (e.name !== 'AbortError') setHealth(false); });
+    return () => controller.abort();
+  },[]);
+  useEffect(()=>() => { if (preview) URL.revokeObjectURL(preview); },[preview]);
+  async function onFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPreview(URL.createObjectURL(file)); setResult(null); setError(''); setBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append('image', file);
+      const r = await fetch(`${API}/cam-ai/detect`, {method:'POST', body:fd, credentials:'include', cache:'no-store'});
+      const v = await r.json().catch(()=>null);
+      if (!r.ok) throw new Error(v?.detail || `요청 실패 (HTTP ${r.status})`);
+      setResult(v);
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  return <><div className="cg-camai">
+    <div className="cg-camai-head">
+      <div>
+        <b>사진으로 AI 검사 · 선형 긁힘</b>
+        <small>{health===null?'AI 서버 확인 중…':health?`${health.model} · 기준값 ${health.conf} · 강판 표면 사진 1장 → 긁힘 위치`:'AI 서버가 꺼져 있습니다 (docker compose --profile cam up -d)'}</small>
+      </div>
+      <label className={'cg-btn sm'+(health&&!busy?'':' disabled')}>
+        <ImageUp size={14} aria-hidden="true"/>{busy?'검사 중…':'사진 선택'}
+        <input type="file" accept="image/*" hidden disabled={!health||busy} onChange={onFile}/>
+      </label>
+    </div>
+    {error&&<div className="mvp-error" role="alert">{error}</div>}
+    {preview&&<div className="cg-camai-body">
+      <div className="cg-camai-img">
+        <img src={preview} alt="검사한 사진"/>
+        {result&&result.boxes.map((b,i)=><span key={i} className="cg-camai-box" style={{
+          left:`${b.x1/result.width*100}%`, top:`${b.y1/result.height*100}%`,
+          width:`${(b.x2-b.x1)/result.width*100}%`, height:`${(b.y2-b.y1)/result.height*100}%`}}>
+          <em>{Math.round(b.score*100)}%</em>
+        </span>)}
+      </div>
+      {result&&<div className="cg-camai-sum">
+        <b>{result.boxes.length?`선형 긁힘 ${result.boxes.length}곳`:'선형 긁힘 없음'}</b>
+        <span>{result.model} · {result.width}×{result.height} · {result.ms}ms</span>
+        <span>세로(압연 방향) 긁힘으로 학습한 모델입니다. 다른 결함 종류는 찾지 않습니다.</span>
+      </div>}
+    </div>}
+  </div>
+  <CamAiVideo ready={Boolean(health)}/>
+  </>;
 }
 
 function AlarmDetail({alarm,onClose,onNavigate}) {
