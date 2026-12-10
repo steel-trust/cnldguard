@@ -1,0 +1,351 @@
+{
+ "source": "CR7-DET (cold-rolled strip surface defects, YOLO labels)",
+ "seconds": 60,
+ "fps": 20,
+ "loop": true,
+ "scan_line_y": 417,
+ "size": [
+  1280,
+  720
+ ],
+ "seed": 20261309,
+ "camera": "CAM-02 · S2 출측 표면검사",
+ "note": "색 상자는 CR7-DET 라벨, 노란 상자는 AI 모델(선형 긁힘) 판정",
+ "classes": [
+  {
+   "id": 0,
+   "en": "inclusion",
+   "ko": "개재물",
+   "color": "#ff6384"
+  },
+  {
+   "id": 1,
+   "en": "dents",
+   "ko": "덴트(눌림)",
+   "color": "#ff9f40"
+  },
+  {
+   "id": 2,
+   "en": "oil spots",
+   "ko": "기름 얼룩",
+   "color": "#ffcd56"
+  },
+  {
+   "id": 3,
+   "en": "pits",
+   "ko": "피트(패임)",
+   "color": "#4bc0c0"
+  },
+  {
+   "id": 4,
+   "en": "punching",
+   "ko": "펀칭(구멍)",
+   "color": "#36a2eb"
+  },
+  {
+   "id": 5,
+   "en": "linear",
+   "ko": "선형 긁힘",
+   "color": "#9966ff"
+  },
+  {
+   "id": 6,
+   "en": "macular",
+   "ko": "반점 얼룩",
+   "color": "#c9cbcf"
+  }
+ ],
+ "events": [
+  {
+   "t": 9.34,
+   "cls": 5,
+   "cls_en": "linear",
+   "cls_ko": "선형 긁힘",
+   "boxes": 2,
+   "source": "linear514.jpg"
+  },
+  {
+   "t": 11.65,
+   "cls": 6,
+   "cls_en": "macular",
+   "cls_ko": "반점 얼룩",
+   "boxes": 2,
+   "source": "macular150.jpg"
+  },
+  {
+   "t": 23.28,
+   "cls": 5,
+   "cls_en": "linear",
+   "cls_ko": "선형 긁힘",
+   "boxes": 2,
+   "source": "linear149.jpg"
+  },
+  {
+   "t": 28.53,
+   "cls": 3,
+   "cls_en": "pits",
+   "cls_ko": "피트(패임)",
+   "boxes": 3,
+   "source": "pits256.jpg"
+  },
+  {
+   "t": 30.87,
+   "cls": 4,
+   "cls_en": "punching",
+   "cls_ko": "펀칭(구멍)",
+   "boxes": 2,
+   "source": "punching204.jpg"
+  },
+  {
+   "t": 34.97,
+   "cls": 2,
+   "cls_en": "oil spots",
+   "cls_ko": "기름 얼룩",
+   "boxes": 2,
+   "source": "oil spots496.jpg"
+  },
+  {
+   "t": 37.04,
+   "cls": 5,
+   "cls_en": "linear",
+   "cls_ko": "선형 긁힘",
+   "boxes": 5,
+   "source": "linear369.jpg"
+  },
+  {
+   "t": 43.96,
+   "cls": 1,
+   "cls_en": "dents",
+   "cls_ko": "덴트(눌림)",
+   "boxes": 2,
+   "source": "dents259.jpg"
+  },
+  {
+   "t": 49.02,
+   "cls": 6,
+   "cls_en": "macular",
+   "cls_ko": "반점 얼룩",
+   "boxes": 2,
+   "source": "macular248.jpg"
+  },
+  {
+   "t": 56.21,
+   "cls": 0,
+   "cls_en": "inclusion",
+   "cls_ko": "개재물",
+   "boxes": 3,
+   "source": "inclusions417.jpg"
+  }
+ ],
+ "ai": {
+  "model": "RT-DETR-L",
+  "file": "rtdetr_best.onnx",
+  "kind": "rtdetr",
+  "target": "linear",
+  "target_ko": "선형 긁힘",
+  "conf": 0.5,
+  "min_hits": 2,
+  "every_s": 0.5,
+  "linear_from": "test split only",
+  "summary": {
+   "label_boxes": 9,
+   "label_found": 9,
+   "ai_events": 16,
+   "ai_match": 9
+  },
+  "events": [
+   {
+    "t": 7.0,
+    "score": 0.559,
+    "label_match": false,
+    "hits": 2,
+    "box": [
+     57.6,
+     8117.5,
+     69.1,
+     8253.1
+    ]
+   },
+   {
+    "t": 9.5,
+    "score": 0.559,
+    "label_match": true,
+    "hits": 3,
+    "box": [
+     90.2,
+     7927.4,
+     97.9,
+     7961.1
+    ]
+   },
+   {
+    "t": 10.5,
+    "score": 0.723,
+    "label_match": true,
+    "hits": 6,
+    "box": [
+     88.5,
+     7670.9,
+     98.9,
+     7737.0
+    ]
+   },
+   {
+    "t": 24.0,
+    "score": 0.772,
+    "label_match": true,
+    "hits": 7,
+    "box": [
+     541.9,
+     5576.7,
+     553.6,
+     5704.4
+    ]
+   },
+   {
+    "t": 24.5,
+    "score": 0.575,
+    "label_match": true,
+    "hits": 2,
+    "box": [
+     542.3,
+     5832.9,
+     552.4,
+     5892.3
+    ]
+   },
+   {
+    "t": 36.5,
+    "score": 0.801,
+    "label_match": true,
+    "hits": 10,
+    "box": [
+     287.7,
+     3441.5,
+     304.4,
+     3833.8
+    ]
+   },
+   {
+    "t": 36.5,
+    "score": 0.795,
+    "label_match": true,
+    "hits": 10,
+    "box": [
+     134.1,
+     3448.8,
+     149.6,
+     3835.6
+    ]
+   },
+   {
+    "t": 37.0,
+    "score": 0.739,
+    "label_match": true,
+    "hits": 7,
+    "box": [
+     101.1,
+     3445.1,
+     115.3,
+     3810.0
+    ]
+   },
+   {
+    "t": 37.0,
+    "score": 0.719,
+    "label_match": true,
+    "hits": 7,
+    "box": [
+     16.2,
+     3616.4,
+     27.1,
+     3791.8
+    ]
+   },
+   {
+    "t": 37.0,
+    "score": 0.668,
+    "label_match": false,
+    "hits": 5,
+    "box": [
+     315.5,
+     3437.3,
+     328.1,
+     3795.5
+    ]
+   },
+   {
+    "t": 38.5,
+    "score": 0.624,
+    "label_match": true,
+    "hits": 5,
+    "box": [
+     16.5,
+     3459.0,
+     27.1,
+     3535.9
+    ]
+   },
+   {
+    "t": 39.0,
+    "score": 0.557,
+    "label_match": false,
+    "hits": 2,
+    "box": [
+     345.5,
+     3614.2,
+     357.8,
+     3793.7
+    ]
+   },
+   {
+    "t": 45.0,
+    "score": 0.661,
+    "label_match": false,
+    "hits": 6,
+    "box": [
+     195.4,
+     2471.1,
+     207.6,
+     2628.7
+    ]
+   },
+   {
+    "t": 46.0,
+    "score": 0.519,
+    "label_match": false,
+    "hits": 3,
+    "box": [
+     486.3,
+     2494.3,
+     499.0,
+     2629.4
+    ]
+   },
+   {
+    "t": 48.5,
+    "score": 0.567,
+    "label_match": false,
+    "hits": 2,
+    "box": [
+     119.7,
+     2293.7,
+     130.6,
+     2368.6
+    ]
+   },
+   {
+    "t": 59.0,
+    "score": 0.582,
+    "label_match": false,
+    "hits": 6,
+    "box": [
+     391.5,
+     292.1,
+     400.0,
+     839.4
+    ]
+   }
+  ]
+ }
+}

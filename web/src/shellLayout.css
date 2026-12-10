@@ -550,3 +550,41 @@ html:has(.mvp-shell) { scrollbar-width: thin; scrollbar-color: #7cc4ff33 transpa
   .mvp-shell .cg-approval-links { margin-left: 0; }
 }
 @media (max-width: 520px) { .mvp-shell .cg-approval-title { white-space: normal; } }
+
+/* ---------- 9. 스탠드별 표면검사 카메라 5대 (S1~S5) ---------- */
+.mvp-shell .cg-camwall { display: grid; gap: 12px; }
+.mvp-shell .cg-camwall-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.mvp-shell .cg-camwall-tile {
+  display: grid; gap: 6px; min-width: 0; padding: 6px; border-radius: 14px; cursor: pointer;
+  border: 1px solid var(--cg-glass-border, var(--mvp-border)); background: var(--mvp-panel2);
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.mvp-shell .cg-camwall-tile:hover { border-color: color-mix(in srgb, var(--mvp-accent) 55%, transparent); }
+.mvp-shell .cg-camwall-tile:focus-visible { outline: 2px solid var(--mvp-accent); outline-offset: 2px; }
+.mvp-shell .cg-camwall-tile.selected { border-color: var(--mvp-accent); box-shadow: 0 0 0 1px var(--mvp-accent) inset; }
+.mvp-shell .cg-camwall-tile.ai-hot .mvp-camera-viewport { outline: 2px solid #ffd600cc; outline-offset: -2px; }
+.mvp-shell .cg-camwall-tile.selected { background: color-mix(in srgb, var(--mvp-accent) 12%, var(--mvp-panel2)); }
+.mvp-shell .cg-camwall-tile.main { padding: 0; border: 0; background: none; cursor: default; }
+.mvp-shell .cg-camwall-tile .mvp-camera-viewport { aspect-ratio: 16 / 9; min-height: 0; border-radius: 10px; }
+.mvp-shell .cg-camwall-tile .mvp-camera-viewport video { height: 100%; max-height: none; }
+.mvp-shell .cg-camwall-tile.tile .mvp-camera-hud { top: 6px; left: 6px; right: 6px; }
+.mvp-shell .cg-camwall-tile.tile .mvp-camera-hud span { padding: 2px 6px; font-size: 9.5px; }
+.mvp-shell .cg-camwall-tile.tile .mvp-camera-overlay b { font-size: 11px; }
+.mvp-shell .cg-camwall-ai { color: #ffd600 !important; border-color: #ffd60055 !important; }
+.mvp-shell .cg-camwall-foot { display: flex; align-items: baseline; gap: 8px; padding: 0 4px 2px; min-width: 0; font-size: 12px; }
+.mvp-shell .cg-camwall-foot b { font-size: 13px; }
+.mvp-shell .cg-camwall-foot span { color: var(--mvp-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mvp-shell .cg-camwall-foot em { margin-left: auto; font-style: normal; font-size: 10.5px; color: var(--cg-gold, #e8b65a); white-space: nowrap; }
+.mvp-shell .cg-camwall .mvp-camera-meta { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); align-items: start; }
+.mvp-shell .cg-camwall-picker button { min-width: 34px; padding: 0 8px; }
+@media (max-width: 1200px) {
+  .mvp-shell .cg-camwall-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .mvp-shell .cg-camwall-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mvp-shell .cg-camwall-foot span { display: none; }
+}
+.mvp-shell .mvp-equip .cg-camwall-tile .mvp-camera-viewport { min-height: 0; }
+.mvp-shell .mvp-equip .cg-camwall-tile .mvp-camera-viewport video { max-height: none; }
+.mvp-shell .mvp-camera-embedded .cg-camwall-picker { align-self: flex-start; }
+.mvp-shell .mvp-camera-badges .mvp-cam-badge, .mvp-shell .mvp-camera-badges .cg-sim-badge, .mvp-shell .mvp-camera-badges .cg-ai-badge { white-space: nowrap; }
