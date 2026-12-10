@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 import clean_v2 as cv
+import ct_rules
 from clean_v2 import fb
 
 CT = Path("/srv/coldguard/models/ct")  # --tune 이면 models/ct_tune
@@ -32,7 +33,7 @@ WEEKS = 4
 
 
 def week_of(r5):
-    return (r5["row_num"] * WEEKS // len(r5)).to_numpy()  # 0~3
+    return ct_rules.week_of(r5["row_num"].to_numpy(), WEEKS)  # 0~3 (규칙은 ct_rules.py, 테스트 tests/test_ct_rules.py)
 
 
 def load_all():
@@ -47,25 +48,23 @@ def judge(bundle, raw_all, rows):
 
 
 def gate(cand, act):
-    why = []
-    for t in fb.TYPES:
-        c, a = cand[t], act[t]
-        if c["recall"] < a["recall"]:
-            why.append(f"{t} 재현율 {c['recall']}<{a['recall']}")
-        if c["FA_per_1000"] > a["FA_per_1000"]:
-            why.append(f"{t} 오경보 {c['FA_per_1000']}>{a['FA_per_1000']}")
-        if c["FN"] > a["FN"]:
-            why.append(f"{t} 놓침 {c['FN']}>{a['FN']}")
-    return (not why), why
+    return ct_rules.gate(cand, act, fb.TYPES)
 
 
 def load_state():
+    """운영 모델 경로와 함께 sha256을 기록해 두고, 열기 전에 대조한다 (바꿔치기 방지)."""
     p = CT / "state.json"
     if p.exists():
-        return json.load(open(p))
+        state = json.load(open(p))
+        if not state.get("active_sha256"):          # 12/10 이전 state.json: 처음 한 번 기록
+            if state["active"] == "v10":
+                state["active_sha256"] = cv.sha256(V10)
+            else:
+                state["active_sha256"] = json.load(open(CT / state["active"] / "metrics.json"))["sha256"]
+        return state
     if cv.sha256(cv.PKL) != cv.PKL_SHA:
         raise SystemExit("v2 pkl sha256 불일치")
-    return {"active": "v10", "active_path": str(V10), "rounds": {}}
+    return {"active": "v10", "active_path": str(V10), "active_sha256": cv.sha256(V10), "rounds": {}}
 
 
 def exp_name():
@@ -133,8 +132,7 @@ def run_round(k, state, data, auto_approve, tune=False):
     is5 = (raw_all.data_id == 5).to_numpy()
     wk_all = np.full(len(raw_all), -1)
     wk_all[is5] = wk
-    train = (~is5) | ((wk_all >= 0) & (wk_all < k))
-    test = wk_all == k
+    train, test = ct_rules.round_masks(raw_all.data_id.to_numpy(), wk_all, k, WEEKS)
     labels = fb.make_labels(raw_all)
     common = fb.add_common(raw_all.drop(columns=fb.ANOMALY_COLUMNS))
 
@@ -171,6 +169,7 @@ def run_round(k, state, data, auto_approve, tune=False):
     del bundle, models, S, X, Y, p_c  # 메모리: 후보 모델은 저장했으니 버리고 운영 모델 채점으로
     gc.collect()
 
+    ct_rules.check_sha256(state["active_path"], state.get("active_sha256"))
     active = joblib.load(state["active_path"])
     p_a, _ = judge(active, raw_all, test)
     act = cv.score(p_a, Yt, active["thresholds"])
@@ -181,6 +180,7 @@ def run_round(k, state, data, auto_approve, tune=False):
            "gate_pass": ok, "gate_reasons": why, "sha256": cv.sha256(out / "model.pkl")}
     if ok and auto_approve:
         state["active"], state["active_path"] = ver, str(out / "model.pkl")
+        state["active_sha256"] = rec["sha256"]
         rec["approved"] = "auto (simulation)"
     rec["active_after"] = state["active"]
     json.dump(rec, open(out / "metrics.json", "w"), ensure_ascii=False, indent=1)
@@ -251,7 +251,9 @@ def main():
         if not m["gate_pass"]:
             raise SystemExit(f"{a.promote}는 게이트 탈락이라 승인할 수 없습니다")
         prev = state["active"]
+        ct_rules.check_sha256(CT / a.promote / "model.pkl", m.get("sha256"))   # 채점한 그 파일인지
         state["active"], state["active_path"] = a.promote, str(CT / a.promote / "model.pkl")
+        state["active_sha256"] = m["sha256"]
         state["rounds"][str(m["round"])]["active_after"] = a.promote
         state["rounds"][str(m["round"])]["approved"] = "human (Airflow)"
         json.dump(state, open(CT / "state.json", "w"), ensure_ascii=False, indent=1)

@@ -210,6 +210,8 @@ def main():
     ap.add_argument("--cr7", required=True, help="CR7-DET 압축을 푼 폴더 (image/, label/ 이 들어 있는 곳 또는 그 위)")
     ap.add_argument("--out", default="web/public/media", help="결과 폴더")
     ap.add_argument("--name", default="cam01_surface")
+    ap.add_argument("--title", default="CAM-01 · S5 출측 표면검사",
+                    help="영상 왼쪽 위 글자. 스탠드별 카메라: 예) \"CAM-03 · S3 출측 표면검사\"")
     ap.add_argument("--seconds", type=float, default=60)
     ap.add_argument("--fps", type=int, default=20)
     ap.add_argument("--speed", type=float, default=150, help="화면에서 판이 흐르는 속도(px/s)")
@@ -383,7 +385,7 @@ def main():
 
         # 위쪽 HUD
         d.rectangle([0, 0, W, 46], fill=(8, 14, 22, 215))
-        d.text((16, 11), "CAM-01 · S5 출측 표면검사", font=f_title, fill=(232, 240, 248))
+        d.text((16, 11), a.title, font=f_title, fill=(232, 240, 248))
         rec = (255, 80, 80) if (fi // (a.fps // 2)) % 2 == 0 else (120, 40, 40)
         d.ellipse([W - 210, 17, W - 198, 29], fill=rec)
         d.text((W - 190, 12), f"LIVE  {int(t // 60):02d}:{t % 60:05.2f}", font=f_hud, fill=(232, 240, 248))
@@ -450,7 +452,7 @@ def main():
 
     meta = {"source": "CR7-DET (cold-rolled strip surface defects, YOLO labels)", "seconds": a.seconds, "fps": a.fps,
             "loop": True, "scan_line_y": SCAN_Y, "size": [W, H], "seed": a.seed,
-            "note": "상자는 CR7-DET 라벨을 그린 것 (모델 판정 아님)",
+            "camera": a.title, "note": "상자는 CR7-DET 라벨을 그린 것 (모델 판정 아님)",
             "classes": [{"id": c[0], "en": CLS_EN[c[0]], "ko": c[2], "color": "#%02x%02x%02x" % c[3]} for c in CLASSES],
             "events": events}
     if ai is not None:

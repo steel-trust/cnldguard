@@ -359,7 +359,13 @@ export function AccountsPanel({api, labels, roleLabels}) {
     const body = {role: c.role, domains: c.domains || [], active: c.active !== false};
     if (name !== u.username) body.username = name;
     const label = name !== u.username ? `${u.username} → ${name}` : u.username;
-    return run(() => api(`/users/${u.user_id}`, {method: 'PATCH', body: JSON.stringify(body)}), `${label} 계정을 저장했습니다.`);
+    return run(() => api(`/users/${u.user_id}`, {method: 'PATCH', body: JSON.stringify(body)}), `${label} 계정을 저장했습니다.`).then(ok => {
+      // 이 브라우저가 '아이디 저장'으로 옛 아이디를 기억하고 있으면 새 아이디로 바꿔 둔다 (로그인 화면 입력칸)
+      if (ok && body.username) {
+        try { if (localStorage.getItem('coldguard-remember-username') === u.username) localStorage.setItem('coldguard-remember-username', body.username); } catch {}
+      }
+      return ok;
+    });
   };
   const resetPw = u => run(() => api(`/users/${u.user_id}/reset-password`, {method: 'POST'}), r => (r?.temp_password ? `${u.username} 임시 비밀번호: ${r.temp_password} (한 번만 표시됩니다)` : `${u.username} 비밀번호를 초기화했습니다.`));
   const openPw = u => { setPwTarget(t => (t === u.user_id ? null : u.user_id)); setPwForm({next: '', confirm: '', mustChange: false}); setMessage(null); };

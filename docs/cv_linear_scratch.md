@@ -94,6 +94,22 @@ AI 요약: 라벨 긁힘 상자 22개 중 22개 감지 · AI 확정 29건 중 �
 
 결과 `web/public/media/cam01_surface.mp4`, `cam01_surface_events.json`을 커밋하면 대시보드가 바로 읽는다 (영상 mp4는 이 폴더만 커밋 허용). `ai` 항목이 없는 예전 이벤트 파일이면 AI 칸은 안 보이고 기존대로 동작한다.
 
+#### 스탠드별 카메라 5대 (S1~S5)
+
+대시보드는 스탠드마다 출측 표면검사 카메라 1대씩, `cam01_surface` ~ `cam05_surface` 5개 영상을 한꺼번에 보여 준다
+(설비 카메라 화면, 통합 모니터링 '카메라' 보기. '함께 보기'에서는 고른 스탠드 1대만 크게).
+스탠드마다 `--seed`를 달리해 사진 순서가 다른 영상을 만든다. 영상 왼쪽 위 글자는 `--title`.
+
+```powershell
+foreach ($i in 1..5) {
+  python cam/surface/make_cr7_inspection_video.py --cr7 D:\data\CR7-DET `
+    --name "cam0${i}_surface" --title "CAM-0$i · S$i 출측 표면검사" --seed (20261208 + ($i - 1) * 101) `
+    --ai-model C:\CV_handover\models\rtdetr_best.onnx --linear-split C:\CV_handover\split.csv --linear-share 0.4
+}
+```
+
+어떤 스탠드 영상이 없으면 그 칸은 CAM-01 영상을 다른 위치부터 틀어 대신 보여 주고 '대체 영상'이라고 표시한다.
+
 ### B. 실시간 추론 API 켜기
 
 ```bash

@@ -37,6 +37,7 @@ import fs_v4c  # noqa: E402  fs_v4 + 작업롤 기준선 교체 직후 코일만
 import fs_v4d  # noqa: E402  fs_v4c + 압하·베어링 기준선 먼저
 import fs_v4b  # noqa: E402  ver_04 수정본 (12/8)
 import fs_v2  # noqa: E402  모델팀 v2 Ridge 고정 기준선 (v10 계열, 12/8 재정비)
+import fs_v2n  # noqa: E402  fs_v2 + 새 제품 자동 등록 (12/10 제품 교차검증으로 채택)
 import drift  # noqa: E402
 from judge_v3 import DOMAINS, MODEL_KEY, SPEC, STAND_MAP, to_judgment_rows, wide_from_db  # noqa: E402
 
@@ -50,7 +51,7 @@ IDLE_SEC = float(os.getenv("WORKER_IDLE_SEC", "0.5"))
 DRIFT_WINDOW = int(os.getenv("DRIFT_WINDOW", "500"))   # 재생 구간에서 이만큼 쌓일 때마다 PSI 기록
 MODEL_ROOT = Path(os.getenv("MODEL_STORE", "/srv/coldguard/models")).resolve()
 LOCK_KEY = 7_2026_12_07
-FEATURE_SETS = {"fs_v2": fs_v2, "fs_v3": fs_v3, "fs_v4": fs_v4, "fs_v4b": fs_v4b, "fs_v4c": fs_v4c, "fs_v4d": fs_v4d}                         # 피처가 바뀌면 새 모듈을 추가 (이전 것은 지우지 않음)
+FEATURE_SETS = {"fs_v2": fs_v2, "fs_v2n": fs_v2n, "fs_v3": fs_v3, "fs_v4": fs_v4, "fs_v4b": fs_v4b, "fs_v4c": fs_v4c, "fs_v4d": fs_v4d}                         # 피처가 바뀌면 새 모듈을 추가 (이전 것은 지우지 않음)
 
 _stop = False
 
@@ -120,6 +121,17 @@ class ModelCache:
         if MODEL_ROOT not in base.parents or not base.exists():
             raise StopWorker(f"기준값 JSON이 없습니다: {base}")
         return self.bundle, sha, fset, thr, base
+
+
+def batch_kwargs(F, bundle: dict, thresholds: dict) -> dict:
+    """피처 세트마다 process_batch가 받는 추가 인자가 다르다. 함수 서명을 보고 맞춰 준다."""
+    sig = inspect.signature(F.process_batch).parameters
+    kw = {}
+    if "models" in sig:                         # ver_04: 기준선 후보를 ML 정상으로 고름
+        kw.update(models=bundle["models"], thresholds=thresholds)
+    if "bundle" in sig:                         # fs_v2: 고정 기준선이 pkl 안에 있음
+        kw["bundle"] = bundle
+    return kw
 
 
 # ---------- 기준선 상태 ----------
@@ -247,13 +259,7 @@ def step(conn, cache: ModelCache) -> bool:
             feed(conn, hi)
             return True
         thresholds = dict(bundle["thresholds"]) | thr   # 경보선은 규칙(rule.params)이 기준
-        sig = inspect.signature(F.process_batch).parameters
-        kw = {}
-        if "models" in sig:                         # ver_04: 기준선 후보를 ML 정상으로 고름
-            kw.update(models=bundle["models"], thresholds=thresholds)
-        if "bundle" in sig:                         # fs_v2: 고정 기준선이 pkl 안에 있음
-            kw["bundle"] = bundle
-        r = F.process_batch(raw, base["stats"], **kw)
+        r = F.process_batch(raw, base["stats"], **batch_kwargs(F, bundle, thresholds))
         feat = r["features"]                        # 키(data_id·row_num·coil_id) + 피처 30개 + 보조 칸
         ml = F.predict_ml(feat, bundle["models"], thresholds)
         rows = to_judgment_rows(feat, ml, thresholds,

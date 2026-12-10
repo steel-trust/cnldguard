@@ -39,7 +39,7 @@ web/ios/
 .DS_Store
 .vscode/
 .pytest_cache/
-.coverage
+.coverage*
 
 # 내 PC에서만 쓰는 설정 (예: 포트 바꾸기)
 docker-compose.override.yml

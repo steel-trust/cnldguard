@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from datetime import timedelta
 from pathlib import Path
 
@@ -36,7 +37,8 @@ WEEK_LANDED = Asset(name="coldguard_week_landed", uri="file:///srv/coldguard/mod
 def _ct(args: list[str]):
     cmd = ["python", str(ML_DIR / "ct_weekly.py"), *args]
     print(" ".join(cmd))
-    subprocess.run(cmd, check=True, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    # stderr를 stdout으로 합친다: MLflow 안내 메시지(INFO)가 stderr로 나와 Airflow 로그에 ERROR로 찍히는 것 방지
+    subprocess.run(cmd, check=True, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
 
 
 @dag(
@@ -61,17 +63,14 @@ def coldguard_ct_weekly():
         store = extra.get("store", "ct_auto")
         landing = json.loads((MODEL_STORE / store / "landing.json").read_text())
         w = len(landing["weeks"])
-        k = w - 1
         state_p = MODEL_STORE / store / "state.json"
         done = [int(r) for r in json.loads(state_p.read_text())["rounds"]] if state_p.exists() else []
-        if k < 1:
-            print("■ 1주차 도착 → 학습 데이터로 쌓아 둠. 채점할 2주차가 오면 1회차를 시작합니다")
+        sys.path.insert(0, str(ML_DIR))
+        import ct_rules  # 회차 규칙 (테스트: ml/tests/test_ct_rules.py)
+        k = ct_rules.next_round(w, done)            # 순서가 어긋나면 ValueError로 멈춤
+        if k is None:
+            print("■ 1주차만 도착 → 학습 데이터로 쌓아 둠" if w <= 1 else f"■ {w - 1}회차는 이미 했습니다 → 건너뜀")
             return False
-        if k in done:
-            print(f"■ {k}회차는 이미 했습니다 → 건너뜀")
-            return False
-        if k != max(done, default=0) + 1:
-            raise ValueError(f"회차 순서가 어긋났습니다 (끝난 회차 {done}, 이번 {k})")
         print(f"■ 5번 파일 {w}주차 도착 → 회차 {k}: 학습 3·4 + 1~{k}주차, 채점 {w}주차")
         return {"store": store, "round": k}
 

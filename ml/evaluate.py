@@ -32,8 +32,9 @@ import fs_v4c  # noqa: E402  fs_v4 + 작업롤 기준선은 롤 교체 직후 �
 import fs_v4d  # noqa: E402  fs_v4c + 압하·베어링 기준선은 먼저 등록
 import fs_v4b  # noqa: E402  ver_04 수정본 (12/8 "버전6", 압하 제품→강종 보정. FEATURE_VERSION 이름은 fs_v4와 같음)
 import fs_v2  # noqa: E402  모델팀 v2 Ridge 고정 기준선 (v10 계열)
+import fs_v2n  # noqa: E402  fs_v2 + 새 제품 자동 등록 (12/10 제품 교차검증으로 채택)
 
-FEATURE_SETS = {"fs_v2": fs_v2, "fs_v3": fs_v3, "fs_v4": fs_v4, "fs_v4b": fs_v4b, "fs_v4c": fs_v4c, "fs_v4d": fs_v4d}
+FEATURE_SETS = {"fs_v2": fs_v2, "fs_v2n": fs_v2n, "fs_v3": fs_v3, "fs_v4": fs_v4, "fs_v4b": fs_v4b, "fs_v4c": fs_v4c, "fs_v4d": fs_v4d}
 # 기준값 JSON의 feature_version → 피처 세트. 같은 이름을 쓰는 세트가 둘 이상이면 None (자동 선택 금지, --feature-set 필수)
 BY_VERSION: dict = {}
 for _k, _m in FEATURE_SETS.items():
