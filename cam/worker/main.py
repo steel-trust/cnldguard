@@ -47,8 +47,13 @@ def _on_term(*_):
 
 
 # ---------- 순수 계산 (테스트 대상) ----------
-def judge_coil(coil_id: int, row_num: int, detect, start_row: int, sec_per_coil: float, duration: float) -> list[dict]:
-    """detect(stand, t) → 그 카메라 그 시각 사진의 상자 목록 [[x1,y1,x2,y2,score], ...]"""
+def judge_coil(coil_id: int, row_num: int, detect, start_row: int, sec_per_coil: float, duration: float,
+               memory: dict | None = None) -> list[dict]:
+    """detect(stand, t) → 그 카메라 그 시각 사진의 상자 목록 [[x1,y1,x2,y2,score], ...]
+
+    memory: 코일 사이에 넘기는 dict (없으면 매번 거슬러 봄). 바로 앞 코일에서 원인을 찾은 긁힘과
+    S5에서 같은 자리(가로 위치)면 거슬러 보지 않고 그 원인을 그대로 쓴다 (같은 긁힘이 여러 코일에 걸쳐 보이므로)
+    """
     t = R.video_time(row_num, start_row, sec_per_coil, duration)
     ts = R.frame_times(t, duration)
     cache: dict[int, list[dict]] = {}
@@ -58,17 +63,30 @@ def judge_coil(coil_id: int, row_num: int, detect, start_row: int, sec_per_coil:
             cache[stand] = R.confirm([detect(stand, x) for x in ts])
         return cache[stand]
 
+    prev = memory.get("seen", []) if memory is not None and memory.get("row") == row_num - 1 else []
     exit_found = confirmed(R.EXIT_STAND)
     checked = {R.EXIT_STAND: exit_found}
-    origins = []
+    origins, reused, seen_now = [], [], []
     for sc in exit_found:
-        def seen(stand, sc=sc):
-            hit = [b for b in confirmed(stand) if R.same_spot(b, sc)]
-            lst = checked.setdefault(stand, [])
-            lst.extend(b for b in hit if b not in lst)
-            return bool(hit)
-        origins.append(R.trace_origin(seen))
-    return R.judgment_rows(coil_id, checked, origins, t)
+        known = next((p for p in prev if R.same_spot(p, sc)), None)
+        if known is not None:
+            origin = known["origin"]
+            reused.append(origin)
+        else:
+            def seen(stand, sc=sc):
+                hit = [b for b in confirmed(stand) if R.same_spot(b, sc)]
+                lst = checked.setdefault(stand, [])
+                lst.extend(b for b in hit if b not in lst)
+                return bool(hit)
+            origin = R.trace_origin(seen)
+        origins.append(origin)
+        seen_now.append({"x1": sc["x1"], "x2": sc["x2"], "origin": origin})
+    if memory is not None:
+        memory.update(row=row_num, seen=seen_now)
+    rows = R.judgment_rows(coil_id, checked, origins, t)
+    for r in rows:
+        r["features"]["origin_reused"] = sorted(set(reused))
+    return rows
 
 
 def check_model(run: dict) -> tuple[Path, str, float]:
@@ -147,6 +165,7 @@ def step(conn, state: dict) -> bool:
         path, kind, conf = check_model(run)
         state["cams"] = Cameras(path, kind, conf)
         state["key"] = (run["artifact_path"], run["sha256"])
+        state["memory"] = {}      # 모델이 바뀌면 앞 코일 원인 기억도 버림
         log.info("표면 모델 로드: %s (%s…) %s conf %.2f, 영상 %.0f초", path.name, run["sha256"][:12], kind, conf,
                  state["cams"].duration)
     cams = state["cams"]
@@ -168,7 +187,8 @@ def step(conn, state: dict) -> bool:
         for row in rows:
             if row not in coils:
                 continue
-            for j in judge_coil(coils[row], row, cams.detect, REPLAY_START, SEC_PER_COIL, cams.duration):
+            for j in judge_coil(coils[row], row, cams.detect, REPLAY_START, SEC_PER_COIL, cams.duration,
+                                state.setdefault("memory", {})):
                 conn.execute("""INSERT INTO tcm.judgment (run_id, domain, coil_id, stand, score, prob, decision, features)
                                 VALUES (%s, 'surface', %s, %s, %s, %s, %s, %s)""",
                              (run["run_id"], j["coil_id"], j["stand"], j["score"], j["prob"], j["decision"],

@@ -46,6 +46,58 @@ def test_scratch_elsewhere_upstream_does_not_count():
     assert by[5] == "inspect" and by[4] == "normal"
 
 
+# ---------- 같은 긁힘은 원인을 한 번만 찾기 (속도) ----------
+# 긁힘 하나가 화면을 지나는 동안(약 4코일) S5에서 같은 가로 위치로 계속 보인다.
+# 바로 앞 코일에서 원인을 찾은 긁힘과 같은 자리면 거슬러 보지 않고 그 원인을 쓴다. 모델·기준값·2장 확정은 그대로
+def judge(row, detect, memory):
+    return W.judge_coil(coil_id=row, row_num=row, detect=detect, start_row=2000, sec_per_coil=2.0,
+                        duration=420.0, memory=memory)
+
+
+def test_same_scratch_next_coil_reuses_origin_without_tracing():
+    detect, calls = fake_detect({5: [SCRATCH], 4: [SCRATCH], 3: [SCRATCH]})
+    mem = {}
+    judge(2000, detect, mem)
+    calls.clear()
+    rows = judge(2001, detect, mem)
+    assert {s for s, _ in calls} == {5}                      # S5 두 장만 봄
+    assert [(r["stand"], r["decision"]) for r in rows] == [(5, "watch")]
+    f = rows[0]["features"]
+    assert f["origin_stands"] == [3] and f["origin_reused"] == [3]
+
+
+def test_origin_not_reused_after_a_gap():
+    """건너뛴 코일이 있으면(밀림·재시작) 다시 거슬러 본다"""
+    detect, calls = fake_detect({5: [SCRATCH], 4: [SCRATCH], 3: [SCRATCH]})
+    mem = {}
+    judge(2000, detect, mem)
+    calls.clear()
+    rows = judge(2002, detect, mem)
+    assert {s for s, _ in calls} == {5, 4, 3, 2}
+    assert {r["stand"]: r["decision"] for r in rows}[3] == "inspect"
+
+
+def test_new_scratch_elsewhere_is_traced():
+    mem = {}
+    detect, _ = fake_detect({5: [SCRATCH], 4: [SCRATCH], 3: [SCRATCH]})
+    judge(2000, detect, mem)
+    other = [300, 0, 310, 200, 0.7]
+    detect, calls = fake_detect({5: [SCRATCH, other], 4: [SCRATCH, other], 3: [SCRATCH]})
+    rows = judge(2001, detect, mem)
+    assert {s for s, _ in calls} == {5, 4, 3}               # 새 긁힘(x=300)만 거슬러 봄 → S3에 없으니 원인 S4
+    f = rows[0]["features"]
+    assert f["origin_stands"] == [3, 4] and f["origin_reused"] == [3]
+    assert {r["stand"]: r["decision"] for r in rows}[4] == "inspect"
+
+
+def test_without_memory_behaves_as_before():
+    detect, calls = fake_detect({5: [SCRATCH], 4: [SCRATCH], 3: [SCRATCH]})
+    judge(2000, detect, None)
+    calls.clear()
+    judge(2001, detect, None)
+    assert {s for s, _ in calls} == {5, 4, 3, 2}
+
+
 # ---------- 모델 확인 ----------
 @pytest.fixture
 def store(tmp_path, monkeypatch):

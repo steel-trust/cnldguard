@@ -555,8 +555,37 @@ function CamStateBadge({stateKey, meta}) {
   </span>;
 }
 
+// 표면 판정기(cv-worker)가 DB에 남긴 판정: /api/surface/coils. 판정이 하나라도 있으면 영상 시각·AI 상자·원인 스탠드를 DB 기준으로 보여 준다
+// (없거나 권한이 없으면 null → 기존 영상 json 방식 그대로)
+function useSurfaceDb(enabled=true) {
+  const [db, setDb] = useState(null);
+  useEffect(()=>{
+    if (!enabled) { setDb(null); return undefined; }
+    let live = true, timer = null;
+    const tick = async () => {
+      try {
+        const d = await api('/surface/coils?limit=30');
+        if (live) setDb(Array.isArray(d?.items) && d.items.length ? d : null);
+      } catch { if (live) setDb(null); }
+      if (live) timer = setTimeout(tick, 2000);
+    };
+    tick();
+    return () => { live = false; clearTimeout(timer); };
+  },[enabled]);
+  return db;
+}
+const SURFACE_SRC_W = 1280;   // cams_meta.json size[0]
+const standNo = s => Number(String(s).replace(/\D/g, ''));
+// 최신 코일에서 이 스탠드 판정 (원인 스탠드인지 포함)
+function surfaceAt(db, stand) {
+  const coil = db?.items?.[0];
+  if (!coil) return null;
+  const n = standNo(stand);
+  return {coil, st: coil.stands.find(x => x.stand === n) || null, origin: (coil.origin_stands || []).includes(n)};
+}
+
 // 시뮬레이션 카메라 한 대의 영상·이벤트. 그 스탠드 영상 파일이 없으면 CAM-01 영상을 시간을 어긋나게 틀어 대신 보여 준다
-function useSimCamVideo(cam, running, reloadTick) {
+function useSimCamVideo(cam, running, reloadTick, syncT=null) {
   const videoRef = useRef(null);
   const runningRef = useRef(running);
   runningRef.current = running;
@@ -615,6 +644,15 @@ function useSimCamVideo(cam, running, reloadTick) {
     else videoEl.pause();
   },[running]);
 
+  // DB 모드: 판정기가 본 영상 시각(t)에 맞춘다. 1.5초 넘게 어긋날 때만 옮겨서 영상이 덜 튄다
+  useEffect(()=>{
+    const videoEl = videoRef.current;
+    if (!videoEl || syncT == null || fallback) return;
+    const d = videoEl.duration;
+    const target = Number.isFinite(d) && d > 0 ? syncT % d : syncT;
+    if (Math.abs((videoEl.currentTime || 0) - target) > 1.5) videoEl.currentTime = target;
+  },[syncT, fallback]);
+
   return {videoRef, info, time, error, fallback};
 }
 
@@ -629,24 +667,31 @@ function simCamProgress(info, time) {
 }
 
 // 카메라 한 대 화면 (영상 + 위 글자). 여러 대를 한꺼번에 보여 줄 때 칸 하나
-function SimCamTile({cam, running, reloadTick, selected, onSelect, onReport, size='tile'}) {
-  const {videoRef, info, time, error, fallback} = useSimCamVideo(cam, running, reloadTick);
+function SimCamTile({cam, running, reloadTick, selected, onSelect, onReport, size='tile', db=null}) {
+  const at = surfaceAt(db, cam.stand);
+  const {videoRef, info, time, error, fallback} = useSimCamVideo(cam, running, reloadTick, at?.coil?.t ?? null);
+  const dbBoxes = at?.st && at.st.decision !== 'normal' ? at.st.boxes || [] : [];
+  const vw = SURFACE_SRC_W;   // 판정기 상자 좌표는 원본 영상(1280px) 기준. 웹용 영상을 줄여도 비율로 그린다
   const {passed, ai, aiPassed} = simCamProgress(info, time);
   const last = passed[passed.length - 1] || null;
   const aiLast = aiPassed[aiPassed.length - 1] || null;
   useEffect(()=>{ if (onReport) onReport({info, time, error, fallback}); },[onReport, info, time, error, fallback]);
-  const hot = aiLast && time - aiLast.t < 2;
+  const hot = db ? dbBoxes.length > 0 : aiLast && time - aiLast.t < 2;
   const select = onSelect ? () => onSelect(cam.stand) : undefined;
   return <div
-    className={`cg-camwall-tile ${size}${selected?' selected':''}${hot?' ai-hot':''}`}
+    className={`cg-camwall-tile ${size}${selected?' selected':''}${hot?' ai-hot':''}${at?.origin?' origin':''}`}
     {...(select?{role:'button', tabIndex:0, 'aria-pressed':Boolean(selected), 'aria-label':`${cam.stand} 표면검사 카메라 ${cam.id}`,
       onClick:select, onKeyDown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select();}}}:{})}
   >
     <div className="mvp-camera-viewport">
       <video ref={videoRef} muted playsInline loop preload="auto" poster={LOGO_FULL}/>
+      {dbBoxes.map((b,i)=><span key={i} className="cg-surf-box" aria-hidden="true"
+        style={{left:`${(b.x1/vw)*100}%`, width:`${Math.max((b.x2-b.x1)/vw*100, 1)}%`}}/>)}
       <div className="mvp-camera-hud">
         {size==='tile'?<span>{cam.id} · {cam.stand} 출측</span>:<i/>}
-        {ai&&<span className="cg-camwall-ai">AI {aiPassed.length}건</span>}
+        {db
+          ? (at?.origin?<span className="cg-surf-origin">원인 스탠드</span>:dbBoxes.length?<span className="cg-camwall-ai">긁힘 보임</span>:null)
+          : ai&&<span className="cg-camwall-ai">AI {aiPassed.length}건</span>}
       </div>
       {!running&&!error&&size==='main'&&<div className="cg-cam-paused"><CirclePause size={16} aria-hidden="true"/>라인 정지 · 공통 재생이 멈춰 있습니다</div>}
       {error&&<div className="mvp-camera-overlay">
@@ -657,15 +702,18 @@ function SimCamTile({cam, running, reloadTick, selected, onSelect, onReport, siz
     </div>
     {size==='tile'&&<div className="cg-camwall-foot">
       <b>{cam.stand}</b>
-      <span>{last?`${last.cls_ko} · ${fmtClock(last.t)}`:'결함 없음'}</span>
+      <span>{db
+        ? (at?.st?`코일 #${at.coil.row_num} · ${at.origin?'원인':DECISION_LABEL[at.st.decision]||at.st.decision}`:`코일 #${at?.coil?.row_num??'—'} · 검사 안 함`)
+        : last?`${last.cls_ko} · ${fmtClock(last.t)}`:'결함 없음'}</span>
       {fallback&&<em title={`${cam.url.split('/').pop()} 이 없어 CAM-01 영상을 대신 보여 줍니다`}>대체 영상</em>}
     </div>}
   </div>;
 }
 
 // 선택한 카메라의 최근 감지 결함 · AI 감지 목록
-function SimCamMeta({info, time, running, meta, embedded, cam}) {
-  const {events, passed, ai, aiEvents, aiPassed} = simCamProgress(info, time);
+function SimCamMeta({info, time, running, meta, embedded, cam, db=null}) {
+  const {events, passed, ai: jsonAi, aiEvents, aiPassed} = simCamProgress(info, time);
+  const ai = db ? null : jsonAi;   // DB 모드에서는 영상에 구운 AI(json) 대신 DB 판정만
   // 이번 바퀴에 지난 것 전부를 최신순으로. 목록 칸은 높이가 고정(5줄)이고 넘치면 칸 안에서 스크롤 → 경보가 늘어도 화면 크기가 변하지 않음
   const recent = [...passed].reverse();
   const lastEvent = passed[passed.length - 1] || null;
@@ -694,7 +742,8 @@ function SimCamMeta({info, time, running, meta, embedded, cam}) {
         </ul>:<p className="cg-cam-list-empty">아직 검사선을 지난 결함이 없습니다.</p>}
       </div>
     </div>
-    {ai&&<div className="cg-cam-list cg-cam-ai">
+    {db&&<SurfaceDbList db={db} stand={cam.stand}/>}
+    {!db&&ai&&<div className="cg-cam-list cg-cam-ai">
       <div className="cg-cam-list-head"><small>AI 감지 · {ai.target_ko||'선형 긁힘'}</small><em className="cg-cam-count">이번 바퀴 {aiPassed.length} / {aiEvents.length}건</em></div>
       <div className="cg-cam-list-body">
         {aiRecent.length?<ul className="cg-cam-events">
@@ -707,11 +756,31 @@ function SimCamMeta({info, time, running, meta, embedded, cam}) {
       </div>
     </div>}
     {!embedded&&<p className="cg-cam-src">
-      {ai
+      {db?'표면 판정기(YOLO, 기준값 0.20)가 DB에 남긴 판정. 원인 스탠드 = 긁힘이 처음 보인 카메라. 원인 스탠드는 시뮬레이션(코일 데이터와 무관). '
+      :ai
         ?`CR7-DET 냉연 강판 표면 결함 사진으로 만든 시뮬레이션 (스탠드마다 사진 순서 다름). 색 상자 = 데이터셋 라벨, 노란 굵은 상자 = AI(${ai.model}) 판정, AI는 선형 긁힘만 찾음.`
         :'CR7-DET 냉연 강판 표면 결함 사진·라벨로 만든 시뮬레이션. 상자는 데이터셋 라벨이며 모델 판정이 아님.'}
       {ai?.summary&&` 영상 전체: 라벨 긁힘 ${ai.summary.label_boxes}개 중 ${ai.summary.label_found}개 감지 · AI ${ai.summary.ai_events}건 중 ${ai.summary.ai_match}건 라벨 일치.`}
     </p>}
+  </div>;
+}
+
+// DB 표면 판정 목록: 이 스탠드에서 긁힘이 보인 코일 (최신순, 칸 높이 고정)
+function SurfaceDbList({db, stand}) {
+  const n = standNo(stand);
+  const rows = (db?.items || []).map(c => ({c, st: c.stands.find(x => x.stand === n)}))
+    .filter(r => r.st && r.st.decision !== 'normal');
+  return <div className="cg-cam-list cg-cam-ai">
+    <div className="cg-cam-list-head"><small>AI 판정 · DB (최근 {db.items.length}코일)</small><em className="cg-cam-count">{stand} 긁힘 {rows.length}건</em></div>
+    <div className="cg-cam-list-body">
+      {rows.length?<ul className="cg-cam-events">
+        {rows.map(({c,st},i)=><li key={st.judgment_id} className={i===0&&c===db.items[0]?'fresh ai':'ai'}>
+          <i aria-hidden="true"/>
+          <b>{Math.round((st.score||0)*100)}% {(c.origin_stands||[]).includes(n)?<span className="cg-ai-ng">원인</span>:<span className="cg-ai-ok">{DECISION_LABEL[st.decision]||st.decision}</span>}</b>
+          <span>코일 #{c.row_num}</span>
+        </li>)}
+      </ul>:<p className="cg-cam-list-empty">최근 코일에서 이 스탠드에 긁힘이 없습니다.</p>}
+    </div>
   </div>;
 }
 
@@ -729,28 +798,30 @@ function SimCameraPanel({cameraStatus, compact=false, onOpenFull, embedded=false
   const [report, setReport] = useState(null);
   const onReport = useCallback(r => setReport(r), []);
   useEffect(()=>{ setReport(null); },[selected]);
-  const ai = report?.info?.ai || null;
+  const db = useSurfaceDb();
+  const ai = db ? null : report?.info?.ai || null;
 
   const badges = <>
     <span className="cg-sim-badge" title="실제 카메라 대신 CR7-DET 사진·라벨로 만든 영상입니다">시뮬레이션</span>
+    {db&&<span className="cg-ai-badge" title="표면 판정기가 DB에 남긴 판정 (2장 연속 같은 자리 확정)">AI YOLO · DB</span>}
     {ai&&<span className="cg-ai-badge" title={`${ai.model} · 기준값 ${ai.conf} · 같은 자리 연속 ${ai.min_hits}회 감지 시 확정`}>AI {ai.model}</span>}
     <CamStateBadge stateKey={stateKey} meta={meta}/>
   </>;
   const standPicker = <div className="mvp-replay-segment cg-camwall-picker" role="group" aria-label="카메라 스탠드 선택">
     {SIM_CAMS.map(c=><button type="button" key={c.stand} className={c.stand===selected?'active':''} aria-pressed={c.stand===selected} onClick={()=>select(c.stand)}>{c.stand}</button>)}
   </div>;
-  const metaEl = <SimCamMeta info={report?.info} time={report?.time||0} running={running} meta={meta} embedded={embedded} cam={cam}/>;
+  const metaEl = <SimCamMeta info={report?.info} time={report?.time||0} running={running} meta={meta} embedded={embedded} cam={cam} db={db}/>;
 
   const body = wall
     ? <div className="cg-camwall">
         <div className="cg-camwall-grid">
           {SIM_CAMS.map(c=><SimCamTile key={c.stand} cam={c} running={running} reloadTick={reloadTick}
-            selected={c.stand===selected} onSelect={select} onReport={c.stand===selected?onReport:undefined}/>)}
+            selected={c.stand===selected} onSelect={select} onReport={c.stand===selected?onReport:undefined} db={db}/>)}
         </div>
         {metaEl}
       </div>
     : <div className="mvp-camera-body cg-cam-sim">
-        <SimCamTile key={cam.stand} cam={cam} running={running} reloadTick={reloadTick} onReport={onReport} size="main"/>
+        <SimCamTile key={cam.stand} cam={cam} running={running} reloadTick={reloadTick} onReport={onReport} size="main" db={db}/>
         {metaEl}
       </div>;
 
