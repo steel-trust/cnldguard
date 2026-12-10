@@ -666,44 +666,52 @@ function SimCamTile({cam, running, reloadTick, selected, onSelect, onReport, siz
 // 선택한 카메라의 최근 감지 결함 · AI 감지 목록
 function SimCamMeta({info, time, running, meta, embedded, cam}) {
   const {events, passed, ai, aiEvents, aiPassed} = simCamProgress(info, time);
-  const recent = passed.slice(-5).reverse();
+  // 이번 바퀴에 지난 것 전부를 최신순으로. 목록 칸은 높이가 고정(5줄)이고 넘치면 칸 안에서 스크롤 → 경보가 늘어도 화면 크기가 변하지 않음
+  const recent = [...passed].reverse();
   const lastEvent = passed[passed.length - 1] || null;
-  const aiRecent = aiPassed.slice(-4).reverse();
+  const aiRecent = [...aiPassed].reverse();
   const aiLast = aiPassed[aiPassed.length - 1] || null;
   const colorOf = id => info?.classes?.find(c => c.id === id)?.color || 'var(--mvp-accent)';
-  return <div className="mvp-camera-meta">
-    <div>
-      <small>{cam.stand} 출측 카메라 · {cam.id} (공통 재생 연동)</small>
-      <b>{meta.label}</b>
+  return <div className={'mvp-camera-meta cg-cam-meta'+(ai?' has-ai':'')}>
+    <div className="cg-cam-status">
+      <small>{cam.stand} 출측 카메라 · {cam.id}</small>
+      <b><i className={running?'on':''} aria-hidden="true"/>{meta.label}</b>
       <span>{running?'재생 중 · 강판이 검사선을 지나는 중':'재생을 누르면 라인이 다시 움직입니다'}</span>
+      <dl className="cg-cam-stats">
+        <div><dt>감지 결함</dt><dd>{passed.length}<small>/{events.length}</small></dd></div>
+        {ai&&<div className="ai"><dt>AI 감지</dt><dd>{aiPassed.length}<small>/{aiEvents.length}</small></dd></div>}
+      </dl>
     </div>
-    <div>
-      <small>최근 감지 결함 <em className="cg-cam-count">이번 바퀴 {passed.length} / {events.length}건</em></small>
-      {recent.length?<ul className="cg-cam-events">
-        {recent.map((e,i)=><li key={`${e.t}-${i}`} className={i===0&&lastEvent&&time-lastEvent.t<2?'fresh':''}>
-          <i style={{background:colorOf(e.cls)}} aria-hidden="true"/>
-          <b>{e.cls_ko}</b>
-          <span>{fmtClock(e.t)}{e.boxes>1?` · ${e.boxes}곳`:''}</span>
-        </li>)}
-      </ul>:<span>아직 검사선을 지난 결함이 없습니다.</span>}
+    <div className="cg-cam-list">
+      <div className="cg-cam-list-head"><small>최근 감지 결함</small><em className="cg-cam-count">이번 바퀴 {passed.length} / {events.length}건</em></div>
+      <div className="cg-cam-list-body">
+        {recent.length?<ul className="cg-cam-events">
+          {recent.map((e,i)=><li key={`${e.t}-${i}`} className={i===0&&lastEvent&&time-lastEvent.t<2?'fresh':''}>
+            <i style={{background:colorOf(e.cls)}} aria-hidden="true"/>
+            <b>{e.cls_ko}</b>
+            <span>{fmtClock(e.t)}{e.boxes>1?` · ${e.boxes}곳`:''}</span>
+          </li>)}
+        </ul>:<p className="cg-cam-list-empty">아직 검사선을 지난 결함이 없습니다.</p>}
+      </div>
     </div>
-    {ai&&<div className="cg-cam-ai">
-      <small>AI 감지 · {ai.target_ko||'선형 긁힘'} <em className="cg-cam-count">이번 바퀴 {aiPassed.length} / {aiEvents.length}건</em></small>
-      {aiRecent.length?<ul className="cg-cam-events">
-        {aiRecent.map((e,i)=><li key={`ai-${e.t}-${i}`} className={i===0&&aiLast&&time-aiLast.t<2?'fresh ai':'ai'}>
-          <i aria-hidden="true"/>
-          <b>{Math.round(e.score*100)}% {e.label_match?<span className="cg-ai-ok">라벨 일치</span>:<span className="cg-ai-ng">라벨 없음</span>}</b>
-          <span>{fmtClock(e.t)}</span>
-        </li>)}
-      </ul>:<span>아직 AI가 확정한 긁힘이 없습니다.</span>}
-      {!embedded&&ai.summary&&<span>영상 전체: 라벨 긁힘 {ai.summary.label_boxes}개 중 {ai.summary.label_found}개 감지 · AI {ai.summary.ai_events}건 중 {ai.summary.ai_match}건 라벨 일치</span>}
+    {ai&&<div className="cg-cam-list cg-cam-ai">
+      <div className="cg-cam-list-head"><small>AI 감지 · {ai.target_ko||'선형 긁힘'}</small><em className="cg-cam-count">이번 바퀴 {aiPassed.length} / {aiEvents.length}건</em></div>
+      <div className="cg-cam-list-body">
+        {aiRecent.length?<ul className="cg-cam-events">
+          {aiRecent.map((e,i)=><li key={`ai-${e.t}-${i}`} className={i===0&&aiLast&&time-aiLast.t<2?'fresh ai':'ai'}>
+            <i aria-hidden="true"/>
+            <b>{Math.round(e.score*100)}% {e.label_match?<span className="cg-ai-ok">라벨 일치</span>:<span className="cg-ai-ng">라벨 없음</span>}</b>
+            <span>{fmtClock(e.t)}</span>
+          </li>)}
+        </ul>:<p className="cg-cam-list-empty">아직 AI가 확정한 긁힘이 없습니다.</p>}
+      </div>
     </div>}
-    {!embedded&&<div>
-      <small>영상 출처</small>
-      <span>{ai
-        ?`CR7-DET 냉연 강판 표면 결함 사진으로 만든 시뮬레이션입니다. 스탠드마다 다른 사진 순서로 만든 영상입니다. 색 상자는 데이터셋 라벨, 노란 굵은 상자는 AI(${ai.model}) 판정입니다. AI는 선형 긁힘만 찾습니다.`
-        :'CR7-DET 냉연 강판 표면 결함 사진·라벨로 만든 시뮬레이션입니다. 상자는 데이터셋 라벨이며 모델 판정이 아닙니다.'}</span>
-    </div>}
+    {!embedded&&<p className="cg-cam-src">
+      {ai
+        ?`CR7-DET 냉연 강판 표면 결함 사진으로 만든 시뮬레이션 (스탠드마다 사진 순서 다름). 색 상자 = 데이터셋 라벨, 노란 굵은 상자 = AI(${ai.model}) 판정, AI는 선형 긁힘만 찾음.`
+        :'CR7-DET 냉연 강판 표면 결함 사진·라벨로 만든 시뮬레이션. 상자는 데이터셋 라벨이며 모델 판정이 아님.'}
+      {ai?.summary&&` 영상 전체: 라벨 긁힘 ${ai.summary.label_boxes}개 중 ${ai.summary.label_found}개 감지 · AI ${ai.summary.ai_events}건 중 ${ai.summary.ai_match}건 라벨 일치.`}
+    </p>}
   </div>;
 }
 
@@ -1515,6 +1523,8 @@ export default function MvpDashboard() {
   },[user,userName,sound.blocked]);
   // 개별 끄기: 해당 경보만 울림 목록에서 빼고, 남은 울리는 경보가 없으면 useAlarmSound 가 자동으로 소리를 멈춤
   const silenceAlarm=id=>setRingingIds(old=>old.filter(x=>x!==id));
+  // 일괄 끄기: 울리는 경보 전부의 경보음을 끄고 알림도 읽음 처리 (경보 자체의 상태·조치는 그대로)
+  const silenceAllAlarms=()=>{setRingingIds([]);soundRef.current?.stop?.();markNotifRead(notifications.map(a=>a.alarm_id));};
   const notifications=useMemo(()=>{
     const byId=new Map(alarms.map(a=>[a.alarm_id,a]));
     return notifIds.map(id=>byId.get(id)).filter(Boolean);
@@ -1635,6 +1645,7 @@ export default function MvpDashboard() {
             <div className="mvp-notif-head">
               <strong>알림</strong>
               <div>
+                {notifTab==='alarms'&&notifications.length>0&&<button type="button" className="mvp-notif-muteall" onClick={silenceAllAlarms} disabled={!ringingAlarms.length&&!unreadCount} title="울리는 경보음을 모두 끄고 경보 알림을 모두 읽음 처리 (경보 상태·조치는 그대로)"><VolumeX size={14} aria-hidden="true"/>경보 모두 끄기{ringingAlarms.length?` (${ringingAlarms.length})`:''}</button>}
                 {notifTab==='alarms'&&unreadCount>0&&<button type="button" onClick={()=>markNotifRead(notifications.map(a=>a.alarm_id))}>모두 읽음</button>}
                 {notifTab==='system'&&sysNotices.length>0&&<button type="button" onClick={()=>setSysNotices([])}>모두 지우기</button>}
               </div>
