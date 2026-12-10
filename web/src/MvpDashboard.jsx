@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Activity, AlertTriangle, ArrowRight, BarChart3, Bell, Check, ClipboardList, Clock3, MessageSquareText, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
+import {Activity, AlertTriangle, ArrowRight, BarChart3, Bell, Check, ClipboardList, Clock3, MessageSquareText, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, ImageUp, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
 import { useAlarmSound } from './useAlarmSound.js';
 import ReportsPanel from './ReportsPanel.jsx';
 import {AccountsPanel, ApprovalHistory, DemoScenarios, HandoverPanel, LifecycleTimeline, MethodCompare, SettingsPanel} from './ExtraPanels.jsx';
@@ -7,6 +7,7 @@ import {usePushRoute} from './PushSettings.jsx';
 import './apiMvp.css';
 import StandScene3D from './StandScene3D.jsx';
 import SidebarStatus from './SidebarStatus.jsx';
+import CamAiVideo from './CamAiVideo.jsx';
 import './industrialUI.css';
 import './coldguard.css';
 import './shellLayout.css';
@@ -15,13 +16,19 @@ const API = '/api';
 const CAM_HLS_DEFAULT = '/cam/index.m3u8';
 // 카메라 API(/api/camera/status)가 없는 서버에서는 CR7-DET로 만든 표면검사 시뮬레이션 영상을 보여 준다
 // (cam/surface/make_cr7_inspection_video.py 로 생성 → web/public/media/)
-const SIM_CAM_URL = '/media/cam01_surface.mp4';
-const SIM_CAM_EVENTS_URL = '/media/cam01_surface_events.json';
-let simCamEventsPromise = null;
-const loadSimCamEvents = () => {
-  if (!simCamEventsPromise) simCamEventsPromise = fetch(SIM_CAM_EVENTS_URL, {cache: 'force-cache'})
-    .then(r => (r.ok ? r.json() : null)).catch(() => null);
-  return simCamEventsPromise;
+// 스탠드마다 출측 표면검사 카메라 1대: CAM-01(S1) ~ CAM-05(S5). 파일은 web/public/media/cam0N_surface.mp4·_events.json
+// 어떤 스탠드 영상이 없으면 CAM-01 영상을 offset 초만큼 어긋나게 틀어 대신 보여 준다
+const SIM_CAMS = [1, 2, 3, 4, 5].map(n => ({
+  stand: `S${n}`, id: `CAM-0${n}`,
+  url: `/media/cam0${n}_surface.mp4`, events: `/media/cam0${n}_surface_events.json`,
+  offset: (n - 1) * 11.7,
+}));
+const simCamOf = stand => SIM_CAMS.find(c => c.stand === stand) || SIM_CAMS[0];
+const simCamEventsCache = new Map();
+const loadSimCamEvents = url => {
+  if (!simCamEventsCache.has(url)) simCamEventsCache.set(url, fetch(url, {cache: 'no-cache'})
+    .then(r => (r.ok && (r.headers.get('content-type') || '').includes('json') ? r.json() : null)).catch(() => null));
+  return simCamEventsCache.get(url);
 };
 const fmtClock = t => `${String(Math.floor(t / 60)).padStart(2, '0')}:${(t % 60).toFixed(1).padStart(4, '0')}`;
 const DOMAIN_LABEL = {workroll:'작업롤', bearing:'베어링', electrical:'전기', reduction:'압하'};
@@ -68,8 +75,10 @@ const DEMO_ACCOUNTS = [
   {id:'admin01', role:'admin', domain:null, label:'시스템 관리자 (계정·재생)', group:'운전·관리'},
 ];
 
-// 로그인 화면 '계정 빠른 선택': 서버의 실제 계정 목록(/api/auth/accounts)으로 만든다.
-// 관리자가 아이디·역할·분야를 바꾸거나 계정을 추가·중지하면 그대로 반영된다. 서버가 목록을 주지 않으면 위 고정 목록을 쓴다.
+// 로그인 화면 '계정 빠른 선택': 서버의 실제 계정 목록(/api/auth/accounts)으로만 만든다.
+// 관리자가 아이디·역할·분야를 바꾸거나 계정을 추가·중지하면 그대로 반영된다.
+// 서버가 목록을 주지 않으면(LOGIN_ACCOUNT_LIST=off) 고정 목록을 보여 주지 않는다: 고정 목록은 바뀐 아이디를 모르기 때문.
+// 위 DEMO_ACCOUNTS 는 기본 계정의 설명 문구를 붙이는 데만 쓴다.
 const ACCOUNT_GROUP = {operator:'운전·관리', manager:'운전·관리', admin:'운전·관리', viewer:'운전·관리', engineer:'분야 담당', lead:'분야 반장'};
 const GROUP_ORDER = ['운전·관리','분야 담당','분야 반장'];
 function accountLabel(role, domains) {
@@ -208,14 +217,17 @@ const CAMERA_STATE_META = {
   no_signal: {label:'신호 없음', badgeClass:'off', desc:'모의 영상 스트림 미수신 또는 대기 중'},
 };
 
-function Brand() {
-  return <div className="cg-brand">
+// 좌측 상단 프로젝트명 배너. onClick 을 주면 버튼이 된다 (대시보드: 누르면 통합 모니터링으로)
+function Brand({onClick, title}) {
+  const inner = <>
     <span className="cg-symbol" aria-hidden="true">
       <img className="cg-mark-light" src={LOGO_MARK} alt="" />
       <img className="cg-mark-dark" src={LOGO_MARK_DARK} alt="" onError={e=>{e.currentTarget.onerror=null;e.currentTarget.src=LOGO_MARK;}} />
     </span>
     <div><b>ColdGuard <em>Ai</em></b><small>SteelTrust · Predictive Maintenance</small></div>
-  </div>;
+  </>;
+  if (!onClick) return <div className="cg-brand">{inner}</div>;
+  return <button type="button" className="cg-brand cg-brand-link" onClick={onClick} title={title} aria-label={title}>{inner}</button>;
 }
 
 function ThemeButton({theme, onClick}) {
@@ -237,17 +249,52 @@ function Login({onLogin, theme, onTheme, notice}) {
   const [showPassword,setShowPassword]=useState(false);
   const [capsLockOn,setCapsLockOn]=useState(false);
   const [selectedGroup,setSelectedGroup]=useState('전체');
-  const [quickAccounts,setQuickAccounts]=useState(()=>sortQuickAccounts(DEMO_ACCOUNTS));
+  const [quickAccounts,setQuickAccounts]=useState([]);
+  const [quickState,setQuickState]=useState('loading');   // loading | ok | off(서버가 목록 비공개) | error
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const passwordInputRef=useRef(null);
 
+  // 계정 목록은 로그인 화면을 열 때마다, 그리고 창으로 다시 돌아올 때마다 서버에서 새로 받는다
+  // (다른 창·기기에서 관리자가 아이디를 바꿔도 로그인 화면을 새로 고치지 않고 반영)
   useEffect(()=>{
-    const controller=new AbortController();
-    api('/auth/accounts',{signal:controller.signal})
-      .then(v=>{if(Array.isArray(v?.items)&&v.items.length)setQuickAccounts(sortQuickAccounts(toQuickAccounts(v.items)));})
-      .catch(()=>{/* 목록을 주지 않는 서버(LOGIN_ACCOUNT_LIST=off 또는 이전 버전)면 고정 목록 유지 */});
-    return()=>controller.abort();
+    let controller=null;
+    const load=()=>{
+      controller?.abort();
+      const c=new AbortController();
+      controller=c;
+      api('/auth/accounts',{signal:c.signal})
+        .then(v=>{
+          if(c.signal.aborted)return;
+          const items=Array.isArray(v?.items)?v.items:[];
+          const list=sortQuickAccounts(toQuickAccounts(items));
+          setQuickAccounts(list);
+          setQuickState('ok');
+          // 저장해 둔 아이디가 더 이상 없으면(관리자가 바꿈) 입력칸·저장값을 비운다
+          setUsername(prev=>{
+            const name=prev.trim();
+            let saved='';
+            try{saved=localStorage.getItem(REMEMBER_USER_KEY)||'';}catch{}
+            if(!name||name!==saved||list.some(acc=>acc.id===name))return prev;
+            try{localStorage.removeItem(REMEMBER_USER_KEY);}catch{}
+            return '';
+          });
+        })
+        .catch(e=>{
+          if(e?.name==='AbortError'||c.signal.aborted)return;
+          setQuickAccounts([]);
+          setQuickState(e?.status===404?'off':'error');
+        });
+    };
+    load();
+    const onVisible=()=>{if(document.visibilityState==='visible')load();};
+    window.addEventListener('focus',load);
+    document.addEventListener('visibilitychange',onVisible);
+    return()=>{
+      controller?.abort();
+      window.removeEventListener('focus',load);
+      document.removeEventListener('visibilitychange',onVisible);
+    };
   },[]);
 
   const filteredDemoAccounts=useMemo(
@@ -370,7 +417,7 @@ function Login({onLogin, theme, onTheme, notice}) {
           <div>
             <h2>계정 빠른 선택</h2>
           </div>
-          <div className="mvp-demo-tabs">
+          {quickState==='ok'&&<div className="mvp-demo-tabs">
             {['전체','운전·관리','분야 담당','분야 반장'].map(grp=>(
               <button
                 type="button"
@@ -381,8 +428,13 @@ function Login({onLogin, theme, onTheme, notice}) {
                 {grp}
               </button>
             ))}
-          </div>
+          </div>}
         </div>
+        {quickState!=='ok'&&<p className="mvp-demo-empty">{
+          quickState==='loading'?'계정 목록을 불러오는 중…'
+          :quickState==='off'?'이 서버는 로그인 화면에 계정 목록을 공개하지 않습니다. 아이디를 직접 입력하세요.'
+          :'계정 목록을 불러오지 못했습니다. 아이디를 직접 입력하세요.'}</p>}
+        {quickState==='ok'&&!filteredDemoAccounts.length&&<p className="mvp-demo-empty">이 분류에 사용 중인 계정이 없습니다.</p>}
         <div className="mvp-demo-grid">
           {filteredDemoAccounts.map(acc=>(
             <button
@@ -404,27 +456,22 @@ function Login({onLogin, theme, onTheme, notice}) {
   </div>;
 }
 
-function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded=false}) {
+// 설비 카메라 패널. 실제 카메라(HLS)면 한 화면, 시뮬레이션이면 스탠드별 표면검사 카메라 5대(S1~S5)
+function EquipmentCameraPanel(props) {
+  if (props.cameraStatus?.simulated) return <SimCameraPanel {...props}/>;
+  return <LiveCameraPanel {...props}/>;
+}
+
+function LiveCameraPanel({cameraStatus, compact=false, onOpenFull, embedded=false}) {
   const videoRef = useRef(null);
-  const simulated = Boolean(cameraStatus?.simulated);
   const [streamUrl, setStreamUrl] = useState(()=>cameraStatus?.hls_url || cameraStatus?.stream_url || CAM_HLS_DEFAULT);
   const [playerError, setPlayerError] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
-  const [simInfo, setSimInfo] = useState(null);
-  const [videoTime, setVideoTime] = useState(0);
 
   useEffect(()=>{
     const nextUrl = cameraStatus?.hls_url || cameraStatus?.stream_url;
     if (nextUrl) setStreamUrl(nextUrl);
   },[cameraStatus?.hls_url, cameraStatus?.stream_url]);
-
-  // 시뮬레이션 영상의 결함 이벤트(검사선 통과 시각) — 영상 재생 위치에 맞춰 '최근 감지 결함'을 보여 준다
-  useEffect(()=>{
-    if (!simulated) return undefined;
-    let live = true;
-    loadSimCamEvents().then(v => { if (live) setSimInfo(v); });
-    return () => { live = false; };
-  },[simulated]);
 
   const stateKey = normalizeCameraState(cameraStatus);
   const meta = CAMERA_STATE_META[stateKey] || CAMERA_STATE_META.no_signal;
@@ -434,89 +481,28 @@ function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded
     if (!videoEl || !streamUrl) return undefined;
     setPlayerError('');
     let cancelled = false;
-    const handleNativeError = () => { if (!cancelled) setPlayerError(simulated ? '시뮬레이션 영상 파일을 찾지 못했습니다' : '영상 스트림 대기 중'); };
-    const onTime = () => setVideoTime(videoEl.currentTime || 0);
-    // 정지 상태로 열면 첫 프레임이 안 그려져 검은 화면이 되므로, 살짝 넘겨 한 장을 보여 준다
-    const onLoaded = () => { if (simulated && videoEl.paused && videoEl.currentTime === 0) videoEl.currentTime = 0.05; };
-    videoEl.addEventListener('loadeddata', onLoaded);
-    videoEl.loop = simulated;
+    const handleNativeError = () => { if (!cancelled) setPlayerError('영상 스트림 대기 중'); };
+    videoEl.loop = false;
     videoEl.src = streamUrl;
     videoEl.addEventListener('error', handleNativeError);
-    videoEl.addEventListener('timeupdate', onTime);
-    if (!simulated || stateKey === 'running') videoEl.play().catch(()=>{});
-    else if (videoEl.readyState >= 2) onLoaded();
+    videoEl.play().catch(()=>{});
     return () => {
       cancelled = true;
       videoEl.removeEventListener('error', handleNativeError);
-      videoEl.removeEventListener('timeupdate', onTime);
-      videoEl.removeEventListener('loadeddata', onLoaded);
     };
-  },[streamUrl, reloadTick, simulated]);
+  },[streamUrl, reloadTick]);
 
-  // 시뮬레이션: 공통 재생이 돌면 영상도 돌고, 멈추면 영상도 멈춘다 (가동/정지 상태와 일치)
-  useEffect(()=>{
-    const videoEl = videoRef.current;
-    if (!simulated || !videoEl) return;
-    if (stateKey === 'running') videoEl.play().catch(()=>{});
-    else videoEl.pause();
-  },[simulated, stateKey]);
-
-  const simEvents = simInfo?.events || [];
-  const passed = simEvents.filter(e => e.t <= videoTime);
-  const recent = passed.slice(-5).reverse();
-  const lastEvent = passed[passed.length - 1] || null;
-  const colorOf = id => simInfo?.classes?.find(c => c.id === id)?.color || 'var(--mvp-accent)';
-
-  const badge = <span className={`mvp-cam-badge ${meta.badgeClass}`}>
-    {stateKey==='running'?<Video size={13}/>:<VideoOff size={13}/>}
-    {meta.label}
-  </span>;
-  const simBadge = simulated && <span className="cg-sim-badge" title="실제 카메라 대신 CR7-DET 사진·라벨로 만든 영상입니다">시뮬레이션</span>;
-  const body = <div className={'mvp-camera-body'+(simulated?' cg-cam-sim':'')}>
+  const badge = <CamStateBadge stateKey={stateKey} meta={meta}/>;
+  const body = <div className="mvp-camera-body">
       <div className="mvp-camera-viewport">
-        <video
-          ref={videoRef}
-          muted
-          autoPlay={!simulated}
-          playsInline
-          loop={simulated}
-          preload="auto"
-          controls={!compact&&!embedded&&!simulated}
-          poster={LOGO_FULL}
-        />
-        {!simulated&&<div className="mvp-camera-hud">
+        <video ref={videoRef} muted autoPlay playsInline preload="auto" controls={!compact&&!embedded} poster={LOGO_FULL}/>
+        <div className="mvp-camera-hud">
           <span>CAM-01 · 5-STAND TCM LINE</span>
           <span>{meta.label}</span>
-        </div>}
-        {simulated&&stateKey!=='running'&&!playerError&&<div className="cg-cam-paused"><CirclePause size={16} aria-hidden="true"/>라인 정지 · 공통 재생이 멈춰 있습니다</div>}
-        {playerError&&<div className="mvp-camera-overlay">
-          <Camera size={22}/>
-          <b>{playerError}</b>
-          {simulated&&<small>web/public/media/cam01_surface.mp4 가 있는지 확인하세요.</small>}
-        </div>}
+        </div>
+        {playerError&&<div className="mvp-camera-overlay"><Camera size={22}/><b>{playerError}</b></div>}
       </div>
-
-      {simulated?<div className="mvp-camera-meta">
-        <div>
-          <small>가동 상태 (공통 재생 연동)</small>
-          <b>{meta.label}</b>
-          <span>{stateKey==='running'?'재생 중 · 강판이 검사선을 지나는 중':'재생을 누르면 라인이 다시 움직입니다'}</span>
-        </div>
-        <div>
-          <small>최근 감지 결함 <em className="cg-cam-count">이번 바퀴 {passed.length} / {simEvents.length}건</em></small>
-          {recent.length?<ul className="cg-cam-events">
-            {recent.map((e,i)=><li key={`${e.t}-${i}`} className={i===0&&lastEvent&&videoTime-lastEvent.t<2?'fresh':''}>
-              <i style={{background:colorOf(e.cls)}} aria-hidden="true"/>
-              <b>{e.cls_ko}</b>
-              <span>{fmtClock(e.t)}{e.boxes>1?` · ${e.boxes}곳`:''}</span>
-            </li>)}
-          </ul>:<span>아직 검사선을 지난 결함이 없습니다.</span>}
-        </div>
-        {!embedded&&<div>
-          <small>영상 출처</small>
-          <span>CR7-DET 냉연 강판 표면 결함 사진·라벨로 만든 시뮬레이션입니다. 상자는 데이터셋 라벨이며 모델 판정이 아닙니다.</span>
-        </div>}
-      </div>:<div className="mvp-camera-meta">
+      <div className="mvp-camera-meta">
         <div>
           <small>가동 감지 판정 (OpenCV)</small>
           <b>{meta.label}</b>
@@ -530,15 +516,13 @@ function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded
           <small>최근 상태 변경 시각</small>
           <b>{fmtDate(cameraStatus?.updated_at || cameraStatus?.changed_at)}</b>
         </div>
-      </div>}
+      </div>
     </div>;
 
-  const title = simulated ? 'CAM-01 · S5 출측 표면검사' : '설비 카메라 · CAM-01';
   if (embedded) return <div className="mvp-camera-embedded">
     <div className="mvp-camera-embedded-bar">
-      <span className="mvp-camera-embedded-title"><Camera size={15} aria-hidden="true"/> {title}</span>
+      <span className="mvp-camera-embedded-title"><Camera size={15} aria-hidden="true"/> 설비 카메라 · CAM-01</span>
       <div className="mvp-camera-badges">
-        {simBadge}
         {badge}
         <button type="button" className="cg-btn sm icon" onClick={()=>setReloadTick(t=>t+1)} aria-label="영상 재연결" title="영상 재연결"><RefreshCw size={15} aria-hidden="true"/></button>
         {onOpenFull&&<button type="button" className="cg-btn sm icon" onClick={onOpenFull} aria-label="카메라 화면 크게 보기" title="크게 보기"><Maximize2 size={15} aria-hidden="true"/></button>}
@@ -550,19 +534,315 @@ function EquipmentCameraPanel({cameraStatus, compact=false, onOpenFull, embedded
   return <section className={`mvp-panel mvp-camera-panel ${compact?'compact':''}`}>
     <div className="mvp-panel-head">
       <div>
-        <span className="mvp-eyebrow">{simulated?'SURFACE INSPECTION CAMERA · SIMULATION':'EQUIPMENT CAMERA · LIVE MONITORING'}</span>
-        <h2>{simulated?'출측 표면검사 카메라 (S5 이후)':'설비 카메라 실시간 보기 및 가동 감지'}</h2>
+        <span className="mvp-eyebrow">EQUIPMENT CAMERA · LIVE MONITORING</span>
+        <h2>설비 카메라 실시간 보기 및 가동 감지</h2>
       </div>
       <div className="mvp-camera-badges">
-        {simBadge}
         {badge}
         <button type="button" className="cg-btn sm" onClick={()=>setReloadTick(t=>t+1)}><RefreshCw size={14} aria-hidden="true"/>영상 재연결</button>
         {compact&&onOpenFull&&<button type="button" className="cg-btn sm" onClick={onOpenFull}><Maximize2 size={14} aria-hidden="true"/>확대 보기</button>}
       </div>
     </div>
-
     {body}
+    {!compact&&<CamAiUpload/>}
   </section>;
+}
+
+function CamStateBadge({stateKey, meta}) {
+  return <span className={`mvp-cam-badge ${meta.badgeClass}`}>
+    {stateKey==='running'?<Video size={13}/>:<VideoOff size={13}/>}
+    {meta.label}
+  </span>;
+}
+
+// 시뮬레이션 카메라 한 대의 영상·이벤트. 그 스탠드 영상 파일이 없으면 CAM-01 영상을 시간을 어긋나게 틀어 대신 보여 준다
+function useSimCamVideo(cam, running, reloadTick) {
+  const videoRef = useRef(null);
+  const runningRef = useRef(running);
+  runningRef.current = running;
+  const [fallback, setFallback] = useState(false);
+  const [info, setInfo] = useState(null);
+  const [time, setTime] = useState(0);
+  const [error, setError] = useState('');
+  const src = fallback ? SIM_CAMS[0] : cam;
+
+  useEffect(()=>{ setFallback(false); },[cam.url]);
+
+  useEffect(()=>{
+    let live = true;
+    setInfo(null);
+    loadSimCamEvents(src.events).then(v => { if (live) setInfo(v); });
+    return () => { live = false; };
+  },[src.events]);
+
+  useEffect(()=>{
+    const videoEl = videoRef.current;
+    if (!videoEl) return undefined;
+    setError(''); setTime(0);
+    let cancelled = false;
+    const offset = fallback ? cam.offset : 0;
+    const onError = () => {
+      if (cancelled) return;
+      if (!fallback && cam.url !== SIM_CAMS[0].url) setFallback(true);
+      else setError('시뮬레이션 영상 파일을 찾지 못했습니다');
+    };
+    const onTime = () => setTime(videoEl.currentTime || 0);
+    // 정지 상태로 열면 첫 프레임이 안 그려져 검은 화면이 되므로 살짝 넘긴다. 대신 트는 영상은 카메라마다 다른 위치부터
+    const onLoaded = () => {
+      const d = videoEl.duration;
+      if (offset && Number.isFinite(d) && d > 0) videoEl.currentTime = offset % d;
+      else if (videoEl.currentTime === 0) videoEl.currentTime = 0.05;
+    };
+    videoEl.loop = true;
+    videoEl.src = src.url;
+    videoEl.addEventListener('loadedmetadata', onLoaded);
+    videoEl.addEventListener('error', onError);
+    videoEl.addEventListener('timeupdate', onTime);
+    if (runningRef.current) videoEl.play().catch(()=>{});
+    return () => {
+      cancelled = true;
+      videoEl.removeEventListener('loadedmetadata', onLoaded);
+      videoEl.removeEventListener('error', onError);
+      videoEl.removeEventListener('timeupdate', onTime);
+    };
+  },[src.url, reloadTick, fallback, cam.offset, cam.url]);
+
+  // 공통 재생이 돌면 영상도 돌고, 멈추면 영상도 멈춘다 (가동/정지 상태와 일치)
+  useEffect(()=>{
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
+    if (running) videoEl.play().catch(()=>{});
+    else videoEl.pause();
+  },[running]);
+
+  return {videoRef, info, time, error, fallback};
+}
+
+// 지금 재생 위치까지 검사선을 지난 결함·AI 감지
+function simCamProgress(info, time) {
+  const events = info?.events || [];
+  const passed = events.filter(e => e.t <= time);
+  const ai = info?.ai || null;
+  const aiEvents = ai?.events || [];
+  const aiPassed = aiEvents.filter(e => e.t <= time);
+  return {events, passed, ai, aiEvents, aiPassed};
+}
+
+// 카메라 한 대 화면 (영상 + 위 글자). 여러 대를 한꺼번에 보여 줄 때 칸 하나
+function SimCamTile({cam, running, reloadTick, selected, onSelect, onReport, size='tile'}) {
+  const {videoRef, info, time, error, fallback} = useSimCamVideo(cam, running, reloadTick);
+  const {passed, ai, aiPassed} = simCamProgress(info, time);
+  const last = passed[passed.length - 1] || null;
+  const aiLast = aiPassed[aiPassed.length - 1] || null;
+  useEffect(()=>{ if (onReport) onReport({info, time, error, fallback}); },[onReport, info, time, error, fallback]);
+  const hot = aiLast && time - aiLast.t < 2;
+  const select = onSelect ? () => onSelect(cam.stand) : undefined;
+  return <div
+    className={`cg-camwall-tile ${size}${selected?' selected':''}${hot?' ai-hot':''}`}
+    {...(select?{role:'button', tabIndex:0, 'aria-pressed':Boolean(selected), 'aria-label':`${cam.stand} 표면검사 카메라 ${cam.id}`,
+      onClick:select, onKeyDown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select();}}}:{})}
+  >
+    <div className="mvp-camera-viewport">
+      <video ref={videoRef} muted playsInline loop preload="auto" poster={LOGO_FULL}/>
+      <div className="mvp-camera-hud">
+        {size==='tile'?<span>{cam.id} · {cam.stand} 출측</span>:<i/>}
+        {ai&&<span className="cg-camwall-ai">AI {aiPassed.length}건</span>}
+      </div>
+      {!running&&!error&&size==='main'&&<div className="cg-cam-paused"><CirclePause size={16} aria-hidden="true"/>라인 정지 · 공통 재생이 멈춰 있습니다</div>}
+      {error&&<div className="mvp-camera-overlay">
+        <Camera size={22}/>
+        <b>{error}</b>
+        {size==='main'&&<small>web/public/media/{cam.url.split('/').pop()} 가 있는지 확인하세요.</small>}
+      </div>}
+    </div>
+    {size==='tile'&&<div className="cg-camwall-foot">
+      <b>{cam.stand}</b>
+      <span>{last?`${last.cls_ko} · ${fmtClock(last.t)}`:'결함 없음'}</span>
+      {fallback&&<em title={`${cam.url.split('/').pop()} 이 없어 CAM-01 영상을 대신 보여 줍니다`}>대체 영상</em>}
+    </div>}
+  </div>;
+}
+
+// 선택한 카메라의 최근 감지 결함 · AI 감지 목록
+function SimCamMeta({info, time, running, meta, embedded, cam}) {
+  const {events, passed, ai, aiEvents, aiPassed} = simCamProgress(info, time);
+  // 이번 바퀴에 지난 것 전부를 최신순으로. 목록 칸은 높이가 고정(5줄)이고 넘치면 칸 안에서 스크롤 → 경보가 늘어도 화면 크기가 변하지 않음
+  const recent = [...passed].reverse();
+  const lastEvent = passed[passed.length - 1] || null;
+  const aiRecent = [...aiPassed].reverse();
+  const aiLast = aiPassed[aiPassed.length - 1] || null;
+  const colorOf = id => info?.classes?.find(c => c.id === id)?.color || 'var(--mvp-accent)';
+  return <div className={'mvp-camera-meta cg-cam-meta'+(ai?' has-ai':'')}>
+    <div className="cg-cam-status">
+      <small>{cam.stand} 출측 카메라 · {cam.id}</small>
+      <b><i className={running?'on':''} aria-hidden="true"/>{meta.label}</b>
+      <span>{running?'재생 중 · 강판이 검사선을 지나는 중':'재생을 누르면 라인이 다시 움직입니다'}</span>
+      <dl className="cg-cam-stats">
+        <div><dt>감지 결함</dt><dd>{passed.length}<small>/{events.length}</small></dd></div>
+        {ai&&<div className="ai"><dt>AI 감지</dt><dd>{aiPassed.length}<small>/{aiEvents.length}</small></dd></div>}
+      </dl>
+    </div>
+    <div className="cg-cam-list">
+      <div className="cg-cam-list-head"><small>최근 감지 결함</small><em className="cg-cam-count">이번 바퀴 {passed.length} / {events.length}건</em></div>
+      <div className="cg-cam-list-body">
+        {recent.length?<ul className="cg-cam-events">
+          {recent.map((e,i)=><li key={`${e.t}-${i}`} className={i===0&&lastEvent&&time-lastEvent.t<2?'fresh':''}>
+            <i style={{background:colorOf(e.cls)}} aria-hidden="true"/>
+            <b>{e.cls_ko}</b>
+            <span>{fmtClock(e.t)}{e.boxes>1?` · ${e.boxes}곳`:''}</span>
+          </li>)}
+        </ul>:<p className="cg-cam-list-empty">아직 검사선을 지난 결함이 없습니다.</p>}
+      </div>
+    </div>
+    {ai&&<div className="cg-cam-list cg-cam-ai">
+      <div className="cg-cam-list-head"><small>AI 감지 · {ai.target_ko||'선형 긁힘'}</small><em className="cg-cam-count">이번 바퀴 {aiPassed.length} / {aiEvents.length}건</em></div>
+      <div className="cg-cam-list-body">
+        {aiRecent.length?<ul className="cg-cam-events">
+          {aiRecent.map((e,i)=><li key={`ai-${e.t}-${i}`} className={i===0&&aiLast&&time-aiLast.t<2?'fresh ai':'ai'}>
+            <i aria-hidden="true"/>
+            <b>{Math.round(e.score*100)}% {e.label_match?<span className="cg-ai-ok">라벨 일치</span>:<span className="cg-ai-ng">라벨 없음</span>}</b>
+            <span>{fmtClock(e.t)}</span>
+          </li>)}
+        </ul>:<p className="cg-cam-list-empty">아직 AI가 확정한 긁힘이 없습니다.</p>}
+      </div>
+    </div>}
+    {!embedded&&<p className="cg-cam-src">
+      {ai
+        ?`CR7-DET 냉연 강판 표면 결함 사진으로 만든 시뮬레이션 (스탠드마다 사진 순서 다름). 색 상자 = 데이터셋 라벨, 노란 굵은 상자 = AI(${ai.model}) 판정, AI는 선형 긁힘만 찾음.`
+        :'CR7-DET 냉연 강판 표면 결함 사진·라벨로 만든 시뮬레이션. 상자는 데이터셋 라벨이며 모델 판정이 아님.'}
+      {ai?.summary&&` 영상 전체: 라벨 긁힘 ${ai.summary.label_boxes}개 중 ${ai.summary.label_found}개 감지 · AI ${ai.summary.ai_events}건 중 ${ai.summary.ai_match}건 라벨 일치.`}
+    </p>}
+  </div>;
+}
+
+// 시뮬레이션 표면검사 카메라: 스탠드마다 1대씩 5대.
+// wall: 5대를 한꺼번에 보여 주고 고른 카메라의 결함 목록을 아래에. 아니면 고른 스탠드 1대만 크게 (통합 모니터링 '함께 보기')
+function SimCameraPanel({cameraStatus, compact=false, onOpenFull, embedded=false, stand, onSelectStand, wall=!embedded}) {
+  const [reloadTick, setReloadTick] = useState(0);
+  const [localStand, setLocalStand] = useState('S1');
+  const selected = SIM_CAMS.some(c => c.stand === stand) ? stand : localStand;
+  const select = s => { setLocalStand(s); onSelectStand?.(s); };
+  const cam = simCamOf(selected);
+  const stateKey = normalizeCameraState(cameraStatus);
+  const meta = CAMERA_STATE_META[stateKey] || CAMERA_STATE_META.no_signal;
+  const running = stateKey === 'running';
+  const [report, setReport] = useState(null);
+  const onReport = useCallback(r => setReport(r), []);
+  useEffect(()=>{ setReport(null); },[selected]);
+  const ai = report?.info?.ai || null;
+
+  const badges = <>
+    <span className="cg-sim-badge" title="실제 카메라 대신 CR7-DET 사진·라벨로 만든 영상입니다">시뮬레이션</span>
+    {ai&&<span className="cg-ai-badge" title={`${ai.model} · 기준값 ${ai.conf} · 같은 자리 연속 ${ai.min_hits}회 감지 시 확정`}>AI {ai.model}</span>}
+    <CamStateBadge stateKey={stateKey} meta={meta}/>
+  </>;
+  const standPicker = <div className="mvp-replay-segment cg-camwall-picker" role="group" aria-label="카메라 스탠드 선택">
+    {SIM_CAMS.map(c=><button type="button" key={c.stand} className={c.stand===selected?'active':''} aria-pressed={c.stand===selected} onClick={()=>select(c.stand)}>{c.stand}</button>)}
+  </div>;
+  const metaEl = <SimCamMeta info={report?.info} time={report?.time||0} running={running} meta={meta} embedded={embedded} cam={cam}/>;
+
+  const body = wall
+    ? <div className="cg-camwall">
+        <div className="cg-camwall-grid">
+          {SIM_CAMS.map(c=><SimCamTile key={c.stand} cam={c} running={running} reloadTick={reloadTick}
+            selected={c.stand===selected} onSelect={select} onReport={c.stand===selected?onReport:undefined}/>)}
+        </div>
+        {metaEl}
+      </div>
+    : <div className="mvp-camera-body cg-cam-sim">
+        <SimCamTile key={cam.stand} cam={cam} running={running} reloadTick={reloadTick} onReport={onReport} size="main"/>
+        {metaEl}
+      </div>;
+
+  if (embedded) return <div className="mvp-camera-embedded">
+    <div className="mvp-camera-embedded-bar">
+      <span className="mvp-camera-embedded-title"><Camera size={15} aria-hidden="true"/> {wall?'스탠드별 표면검사 카메라 S1~S5':`${cam.id} · ${cam.stand} 출측 표면검사`}</span>
+      <div className="mvp-camera-badges">
+        {badges}
+        <button type="button" className="cg-btn sm icon" onClick={()=>setReloadTick(t=>t+1)} aria-label="영상 재연결" title="영상 재연결"><RefreshCw size={15} aria-hidden="true"/></button>
+        {onOpenFull&&<button type="button" className="cg-btn sm icon" onClick={onOpenFull} aria-label="카메라 화면 크게 보기" title="크게 보기"><Maximize2 size={15} aria-hidden="true"/></button>}
+      </div>
+    </div>
+    {!wall&&standPicker}
+    {body}
+  </div>;
+
+  return <section className={`mvp-panel mvp-camera-panel ${compact?'compact':''}`}>
+    <div className="mvp-panel-head">
+      <div>
+        <span className="mvp-eyebrow">SURFACE INSPECTION CAMERA · SIMULATION · 5 STANDS</span>
+        <h2>스탠드별 출측 표면검사 카메라 (S1~S5)</h2>
+      </div>
+      <div className="mvp-camera-badges">
+        {badges}
+        <button type="button" className="cg-btn sm" onClick={()=>setReloadTick(t=>t+1)}><RefreshCw size={14} aria-hidden="true"/>영상 재연결</button>
+        {compact&&onOpenFull&&<button type="button" className="cg-btn sm" onClick={onOpenFull}><Maximize2 size={14} aria-hidden="true"/>확대 보기</button>}
+      </div>
+    </div>
+    {body}
+    {!compact&&<CamAiUpload/>}
+  </section>;
+}
+
+// 사진으로 AI 검사: CAM-AI 컨테이너(/api/cam-ai, compose 프로필 cam)에 사진 1장을 보내 선형 긁힘 상자를 받는다
+function CamAiUpload() {
+  const [health, setHealth] = useState(null);       // null=확인 중, false=꺼짐
+  const [result, setResult] = useState(null);
+  const [preview, setPreview] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(()=>{
+    const controller = new AbortController();
+    fetch(`${API}/cam-ai/health`, {credentials:'include', cache:'no-store', signal:controller.signal})
+      .then(r => (r.ok ? r.json() : false)).then(v => setHealth(v && v.ready ? v : false))
+      .catch(e => { if (e.name !== 'AbortError') setHealth(false); });
+    return () => controller.abort();
+  },[]);
+  useEffect(()=>() => { if (preview) URL.revokeObjectURL(preview); },[preview]);
+  async function onFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPreview(URL.createObjectURL(file)); setResult(null); setError(''); setBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append('image', file);
+      const r = await fetch(`${API}/cam-ai/detect`, {method:'POST', body:fd, credentials:'include', cache:'no-store'});
+      const v = await r.json().catch(()=>null);
+      if (!r.ok) throw new Error(v?.detail || `요청 실패 (HTTP ${r.status})`);
+      setResult(v);
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  return <><div className="cg-camai">
+    <div className="cg-camai-head">
+      <div>
+        <b>사진으로 AI 검사 · 선형 긁힘</b>
+        <small>{health===null?'AI 서버 확인 중…':health?`${health.model} · 기준값 ${health.conf} · 강판 표면 사진 1장 → 긁힘 위치`:'AI 서버가 꺼져 있습니다 (docker compose --profile cam up -d)'}</small>
+      </div>
+      <label className={'cg-btn sm'+(health&&!busy?'':' disabled')}>
+        <ImageUp size={14} aria-hidden="true"/>{busy?'검사 중…':'사진 선택'}
+        <input type="file" accept="image/*" hidden disabled={!health||busy} onChange={onFile}/>
+      </label>
+    </div>
+    {error&&<div className="mvp-error" role="alert">{error}</div>}
+    {preview&&<div className="cg-camai-body">
+      <div className="cg-camai-img">
+        <img src={preview} alt="검사한 사진"/>
+        {result&&result.boxes.map((b,i)=><span key={i} className="cg-camai-box" style={{
+          left:`${b.x1/result.width*100}%`, top:`${b.y1/result.height*100}%`,
+          width:`${(b.x2-b.x1)/result.width*100}%`, height:`${(b.y2-b.y1)/result.height*100}%`}}>
+          <em>{Math.round(b.score*100)}%</em>
+        </span>)}
+      </div>
+      {result&&<div className="cg-camai-sum">
+        <b>{result.boxes.length?`선형 긁힘 ${result.boxes.length}곳`:'선형 긁힘 없음'}</b>
+        <span>{result.model} · {result.width}×{result.height} · {result.ms}ms</span>
+        <span>세로(압연 방향) 긁힘으로 학습한 모델입니다. 다른 결함 종류는 찾지 않습니다.</span>
+      </div>}
+    </div>}
+  </div>
+  <CamAiVideo ready={Boolean(health)}/>
+  </>;
 }
 
 function AlarmDetail({alarm,onClose,onNavigate}) {
@@ -1243,6 +1523,8 @@ export default function MvpDashboard() {
   },[user,userName,sound.blocked]);
   // 개별 끄기: 해당 경보만 울림 목록에서 빼고, 남은 울리는 경보가 없으면 useAlarmSound 가 자동으로 소리를 멈춤
   const silenceAlarm=id=>setRingingIds(old=>old.filter(x=>x!==id));
+  // 일괄 끄기: 울리는 경보 전부의 경보음을 끄고 알림도 읽음 처리 (경보 자체의 상태·조치는 그대로)
+  const silenceAllAlarms=()=>{setRingingIds([]);soundRef.current?.stop?.();markNotifRead(notifications.map(a=>a.alarm_id));};
   const notifications=useMemo(()=>{
     const byId=new Map(alarms.map(a=>[a.alarm_id,a]));
     return notifIds.map(id=>byId.get(id)).filter(Boolean);
@@ -1277,7 +1559,7 @@ export default function MvpDashboard() {
   const isPlaying=['playing','running','play'].includes(String(state).toLowerCase());
   // 카메라 API가 없으면 시뮬레이션 영상으로 대신하고, 가동/정지는 공통 재생 상태를 따른다
   const camStatus=cameraStatus?.unavailable
-    ?{state:isPlaying?'running':'stopped',stream_url:SIM_CAM_URL,simulated:true}
+    ?{state:isPlaying?'running':'stopped',stream_url:SIM_CAMS[0].url,simulated:true}
     :cameraStatus;
   const camMeta=CAMERA_STATE_META[normalizeCameraState(camStatus)]||CAMERA_STATE_META.no_signal;
   const title=tab==='overview'?'통합 모니터링':tab==='alarms'?'경보 및 조치 이력':tab==='approvals'?'교체 요청 승인':tab==='quality'?'데이터 품질 모니터링':tab==='rolls'?'작업롤 참조 현황':tab==='camera'?'설비 카메라 실시간 보기':tab==='reports'?'분석 리포트':tab==='handover'?'근무 교대 인수인계':tab==='settings'?'알림 설정':tab==='accounts'?'계정 관리':'스탠드별 상세';
@@ -1331,7 +1613,7 @@ export default function MvpDashboard() {
 
   return <div className="mvp-shell">
     <header className="mvp-header">
-      <Brand/>
+      <Brand onClick={()=>goTo('overview')} title="통합 모니터링으로 이동"/>
       <div className="mvp-header-actions">
         {selectableDomains.length>1&&<select
           className="mvp-header-domain-select"
@@ -1363,6 +1645,7 @@ export default function MvpDashboard() {
             <div className="mvp-notif-head">
               <strong>알림</strong>
               <div>
+                {notifTab==='alarms'&&notifications.length>0&&<button type="button" className="mvp-notif-muteall" onClick={silenceAllAlarms} disabled={!ringingAlarms.length&&!unreadCount} title="울리는 경보음을 모두 끄고 경보 알림을 모두 읽음 처리 (경보 상태·조치는 그대로)"><VolumeX size={14} aria-hidden="true"/>경보 모두 끄기{ringingAlarms.length?` (${ringingAlarms.length})`:''}</button>}
                 {notifTab==='alarms'&&unreadCount>0&&<button type="button" onClick={()=>markNotifRead(notifications.map(a=>a.alarm_id))}>모두 읽음</button>}
                 {notifTab==='system'&&sysNotices.length>0&&<button type="button" onClick={()=>setSysNotices([])}>모두 지우기</button>}
               </div>
@@ -1490,7 +1773,7 @@ export default function MvpDashboard() {
             showCamera={canViewCamera(user)}
             camMeta={camMeta}
             scene={<StandScene3D stands={standSummaries} selected={selectedStand} onSelect={setSelectedStand} onOpen={setStandPanelId} running={isPlaying} playSpeed={Number(replay?.speed??speed)||1} connected={Boolean(health?.status==='ok'||health?.db==='ok')}/>}
-            camera={<EquipmentCameraPanel cameraStatus={camStatus} embedded onOpenFull={()=>setTab('camera')}/>}
+            camera={<EquipmentCameraPanel cameraStatus={camStatus} embedded wall={equipView==='camera'} stand={selectedStand} onSelectStand={setSelectedStand} onOpenFull={()=>setTab('camera')}/>}
             stands={standSummaries}
             selectedStand={selectedStand}
             onSelectStand={setSelectedStand}
@@ -1513,7 +1796,7 @@ export default function MvpDashboard() {
           </section>
         </>}
 
-        {tab==='camera'&&canViewCamera(user)&&<EquipmentCameraPanel cameraStatus={camStatus}/>}
+        {tab==='camera'&&canViewCamera(user)&&<EquipmentCameraPanel cameraStatus={camStatus} stand={selectedStand} onSelectStand={setSelectedStand}/>}
         {tab==='reports'&&<>
           <FilterContext domain={filterDomain} stand={filterStand} onClearDomain={()=>setFilterDomain('all')} onClearStand={()=>setFilterStand('all')} note="분석 리포트은 '데이터 불러오기'를 눌러야 바뀐 필터로 다시 집계됩니다."/>
           <ReportsPanel api={api} user={user} replay={replay} labels={REPORT_LABELS}
