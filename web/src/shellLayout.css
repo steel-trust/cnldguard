@@ -626,6 +626,45 @@ html:has(.mvp-shell) { scrollbar-width: thin; scrollbar-color: #7cc4ff33 transpa
 .mvp-shell .mvp-notif-head button.mvp-notif-muteall:disabled { opacity: .45; cursor: default; }
 @media (hover: hover) { .mvp-shell .mvp-notif-head button.mvp-notif-muteall:not(:disabled):hover { background: #ff7b7b26; border-color: #ff8a8a; } }
 
+/* ---------- 11. 카메라 확대 보기 (5화면 중 하나를 누르면) ---------- */
+.mvp-shell .cg-camwall-zoom {
+  position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
+  color: #e6f0fa; background: rgba(7, 17, 29, .78); border: 1px solid rgba(110, 155, 185, .35);
+  opacity: 0; transform: scale(.9); transition: opacity .15s ease, transform .15s ease; pointer-events: none;
+}
+.mvp-shell .cg-camwall-tile:hover .cg-camwall-zoom, .mvp-shell .cg-camwall-tile:focus-visible .cg-camwall-zoom { opacity: 1; transform: none; }
+@media (hover: none) { .mvp-shell .cg-camwall-zoom { opacity: .85; transform: none; } }
+.mvp-shell .cg-camzoom-backdrop {
+  position: fixed; inset: 0; z-index: 1200; display: grid; place-items: center; padding: 24px;
+  background: #030a12cc; -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); animation: cg-fade-in .18s var(--cg-ease, ease);
+}
+.mvp-shell .cg-camzoom {
+  width: min(1400px, 100%); max-height: calc(100vh - 48px); overflow: auto; display: grid; gap: 14px; padding: 18px 20px 20px;
+  border: 1px solid var(--cg-glass-border, var(--mvp-border)); border-radius: 20px; background: var(--mvp-panel); box-shadow: 0 40px 80px -30px #000e;
+}
+.mvp-shell .cg-camzoom-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.mvp-shell .cg-camzoom-head h2 { margin: 2px 0 0; font-size: 20px; }
+.mvp-shell .cg-camzoom-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mvp-shell .cg-camzoom-tools .mvp-cam-badge, .mvp-shell .cg-camzoom-tools .cg-sim-badge, .mvp-shell .cg-camzoom-tools .cg-ai-badge { white-space: nowrap; }
+.mvp-shell .cg-camzoom-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 330px); gap: 14px; align-items: start; }
+.mvp-shell .cg-camzoom-stage { position: relative; min-width: 0; }
+.mvp-shell .cg-camzoom-stage .mvp-camera-viewport { max-height: calc(100vh - 190px); }
+.mvp-shell .cg-camzoom-stage .mvp-camera-viewport video { object-fit: contain; }
+.mvp-shell .cg-camzoom-nav {
+  position: absolute; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
+  color: #e6f0fa; background: rgba(7, 17, 29, .72); border: 1px solid rgba(110, 155, 185, .4); cursor: pointer;
+}
+.mvp-shell .cg-camzoom-nav.prev { left: 10px; }
+.mvp-shell .cg-camzoom-nav.next { right: 10px; }
+@media (hover: hover) { .mvp-shell .cg-camzoom-nav:hover { background: rgba(20, 40, 62, .9); border-color: var(--mvp-accent); } }
+.mvp-shell .cg-camzoom-nav:focus-visible { outline: 2px solid var(--mvp-accent); outline-offset: 2px; }
+.mvp-shell .cg-camzoom .cg-cam-meta { grid-template-columns: minmax(0, 1fr); --cg-cam-rows: 5; }
+@media (max-width: 1000px) {
+  .mvp-shell .cg-camzoom-backdrop { padding: 10px; }
+  .mvp-shell .cg-camzoom { padding: 14px; max-height: calc(100vh - 20px); }
+  .mvp-shell .cg-camzoom-body { grid-template-columns: minmax(0, 1fr); }
+  .mvp-shell .cg-camzoom .cg-cam-meta { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); --cg-cam-rows: 3; }
+}
 /* 표면 판정기(DB) 모드: AI 상자(세로 긁힘 띠)와 원인 스탠드 */
 .mvp-shell .cg-camwall-tile .mvp-camera-viewport { position: relative; }
 .mvp-shell .cg-surf-box { position: absolute; top: 0; bottom: 0; border: 3px solid #ffd600; background: #ffd60022; pointer-events: none; }

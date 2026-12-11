@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Activity, AlertTriangle, ArrowRight, BarChart3, Bell, Check, ClipboardList, Clock3, MessageSquareText, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, ImageUp, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
+import {createPortal} from 'react-dom';
+import {Activity, AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, BarChart3, Bell, Check, ClipboardList, Clock3, MessageSquareText, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, ImageUp, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
 import { useAlarmSound } from './useAlarmSound.js';
 import ReportsPanel from './ReportsPanel.jsx';
 import {AccountsPanel, ApprovalHistory, DemoScenarios, HandoverPanel, LifecycleTimeline, MethodCompare, SettingsPanel} from './ExtraPanels.jsx';
@@ -585,10 +586,11 @@ function surfaceAt(db, stand) {
 }
 
 // 시뮬레이션 카메라 한 대의 영상·이벤트. 그 스탠드 영상 파일이 없으면 CAM-01 영상을 시간을 어긋나게 틀어 대신 보여 준다
-function useSimCamVideo(cam, running, reloadTick, syncT=null) {
+function useSimCamVideo(cam, running, reloadTick, syncT=null, startAt=0) {
   const videoRef = useRef(null);
   const runningRef = useRef(running);
   runningRef.current = running;
+  const startAtRef = useRef(startAt);   // 확대 보기: 작은 화면이 재생하던 위치부터 이어서
   const [fallback, setFallback] = useState(false);
   const [info, setInfo] = useState(null);
   const [time, setTime] = useState(0);
@@ -619,7 +621,10 @@ function useSimCamVideo(cam, running, reloadTick, syncT=null) {
     // 정지 상태로 열면 첫 프레임이 안 그려져 검은 화면이 되므로 살짝 넘긴다. 대신 트는 영상은 카메라마다 다른 위치부터
     const onLoaded = () => {
       const d = videoEl.duration;
-      if (offset && Number.isFinite(d) && d > 0) videoEl.currentTime = offset % d;
+      const from = startAtRef.current;
+      startAtRef.current = 0;
+      if (from > 0 && Number.isFinite(d) && d > 0) videoEl.currentTime = from % d;
+      else if (offset && Number.isFinite(d) && d > 0) videoEl.currentTime = offset % d;
       else if (videoEl.currentTime === 0) videoEl.currentTime = 0.05;
     };
     videoEl.loop = true;
@@ -667,9 +672,10 @@ function simCamProgress(info, time) {
 }
 
 // 카메라 한 대 화면 (영상 + 위 글자). 여러 대를 한꺼번에 보여 줄 때 칸 하나
-function SimCamTile({cam, running, reloadTick, selected, onSelect, onReport, size='tile', db=null}) {
+function SimCamTile({cam, running, reloadTick, selected, onSelect, onReport, size='tile', db=null, startAt=0, timesRef}) {
   const at = surfaceAt(db, cam.stand);
-  const {videoRef, info, time, error, fallback} = useSimCamVideo(cam, running, reloadTick, at?.coil?.t ?? null);
+  const {videoRef, info, time, error, fallback} = useSimCamVideo(cam, running, reloadTick, at?.coil?.t ?? null, startAt);
+  if (timesRef) timesRef.current[cam.stand] = time;   // 확대 보기를 열 때 이 위치부터 이어서 재생
   const dbBoxes = at?.st && at.st.decision !== 'normal' ? at.st.boxes || [] : [];
   const vw = SURFACE_SRC_W;   // 판정기 상자 좌표는 원본 영상(1280px) 기준. 웹용 영상을 줄여도 비율로 그린다
   const {passed, ai, aiPassed} = simCamProgress(info, time);
@@ -680,7 +686,7 @@ function SimCamTile({cam, running, reloadTick, selected, onSelect, onReport, siz
   const select = onSelect ? () => onSelect(cam.stand) : undefined;
   return <div
     className={`cg-camwall-tile ${size}${selected?' selected':''}${hot?' ai-hot':''}${at?.origin?' origin':''}`}
-    {...(select?{role:'button', tabIndex:0, 'aria-pressed':Boolean(selected), 'aria-label':`${cam.stand} 표면검사 카메라 ${cam.id}`,
+    {...(select?{role:'button', tabIndex:0, 'aria-pressed':Boolean(selected), 'aria-label':`${cam.stand} 표면검사 카메라 ${cam.id} 크게 보기`, title:'누르면 크게 보기',
       onClick:select, onKeyDown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select();}}}:{})}
   >
     <div className="mvp-camera-viewport">
@@ -693,6 +699,7 @@ function SimCamTile({cam, running, reloadTick, selected, onSelect, onReport, siz
           ? (at?.origin?<span className="cg-surf-origin">원인 스탠드</span>:dbBoxes.length?<span className="cg-camwall-ai">긁힘 보임</span>:null)
           : ai&&<span className="cg-camwall-ai">AI {aiPassed.length}건</span>}
       </div>
+      {size==='tile'&&select&&<span className="cg-camwall-zoom" aria-hidden="true"><Maximize2 size={14}/></span>}
       {!running&&!error&&size==='main'&&<div className="cg-cam-paused"><CirclePause size={16} aria-hidden="true"/>라인 정지 · 공통 재생이 멈춰 있습니다</div>}
       {error&&<div className="mvp-camera-overlay">
         <Camera size={22}/>
@@ -801,6 +808,10 @@ function SimCameraPanel({cameraStatus, compact=false, onOpenFull, embedded=false
   const running = stateKey === 'running';
   const [report, setReport] = useState(null);
   const onReport = useCallback(r => setReport(r), []);
+  // 5화면 중 하나를 누르면 그 스탠드를 고르고 확대 보기 창을 연다
+  const [zoom, setZoom] = useState(null);
+  const tileTimes = useRef({});
+  const openZoom = s => { select(s); setZoom(s); };
   useEffect(()=>{ setReport(null); },[selected]);
   const db = useSurfaceDb();
   const ai = db ? null : report?.info?.ai || null;
@@ -816,11 +827,14 @@ function SimCameraPanel({cameraStatus, compact=false, onOpenFull, embedded=false
   </div>;
   const metaEl = <SimCamMeta info={report?.info} time={report?.time||0} running={running} meta={meta} embedded={embedded} cam={cam} db={db}/>;
 
+  const zoomEl = wall && zoom && <SimCamZoom stand={zoom} running={running} meta={meta} reloadTick={reloadTick} db={db}
+    startAt={tileTimes.current[zoom] || 0}
+    onChange={s => { select(s); setZoom(s); }} onClose={() => setZoom(null)}/>;
   const body = wall
     ? <div className="cg-camwall">
         <div className="cg-camwall-grid">
           {SIM_CAMS.map(c=><SimCamTile key={c.stand} cam={c} running={running} reloadTick={reloadTick}
-            selected={c.stand===selected} onSelect={select} onReport={c.stand===selected?onReport:undefined} db={db}/>)}
+            selected={c.stand===selected} onSelect={openZoom} onReport={c.stand===selected?onReport:undefined} db={db} timesRef={tileTimes}/>)}
         </div>
         {metaEl}
       </div>
@@ -840,6 +854,7 @@ function SimCameraPanel({cameraStatus, compact=false, onOpenFull, embedded=false
     </div>
     {!wall&&standPicker}
     {body}
+    {zoomEl}
   </div>;
 
   return <section className={`mvp-panel mvp-camera-panel ${compact?'compact':''}`}>
@@ -855,8 +870,64 @@ function SimCameraPanel({cameraStatus, compact=false, onOpenFull, embedded=false
       </div>
     </div>
     {body}
+    {zoomEl}
     {!compact&&<CamAiUpload/>}
   </section>;
+}
+
+// 카메라 확대 보기: 큰 영상 + 그 스탠드의 결함·AI 감지 목록. ←/→ 로 스탠드 이동, Esc·바깥 클릭으로 닫기
+function SimCamZoom({stand, running, meta, reloadTick, startAt, onChange, onClose, db=null}) {
+  const cam = simCamOf(stand);
+  const idx = SIM_CAMS.findIndex(c => c.stand === cam.stand);
+  const go = d => onChange(SIM_CAMS[(idx + d + SIM_CAMS.length) % SIM_CAMS.length].stand);
+  const [report, setReport] = useState(null);
+  const onReport = useCallback(r => setReport(r), []);
+  const closeRef = useRef(null);
+  const keyRef = useRef(null);
+  keyRef.current = e => {
+    if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); go(1); }
+  };
+  useEffect(() => {
+    const onKey = e => keyRef.current(e);
+    window.addEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    closeRef.current?.focus();
+    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prevOverflow; };
+  }, []);
+  useEffect(() => { setReport(null); }, [stand]);
+  const ai = db ? null : report?.info?.ai || null;
+  const host = document.querySelector('.mvp-shell') || document.body;
+  return createPortal(<div className="cg-camzoom-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <section className="cg-camzoom" role="dialog" aria-modal="true" aria-label={`${cam.id} · ${cam.stand} 출측 표면검사 확대 보기`}>
+      <header className="cg-camzoom-head">
+        <div>
+          <span className="mvp-eyebrow">SURFACE INSPECTION CAMERA · {cam.id}</span>
+          <h2>{cam.stand} 출측 표면검사</h2>
+        </div>
+        <div className="cg-camzoom-tools">
+          <div className="mvp-replay-segment cg-camwall-picker" role="group" aria-label="카메라 스탠드 선택">
+            {SIM_CAMS.map(c => <button type="button" key={c.stand} className={c.stand === cam.stand ? 'active' : ''} aria-pressed={c.stand === cam.stand} onClick={() => onChange(c.stand)}>{c.stand}</button>)}
+          </div>
+          <span className="cg-sim-badge">시뮬레이션</span>
+          {db && <span className="cg-ai-badge" title="표면 판정기가 DB에 남긴 판정">AI YOLO · DB</span>}
+          {ai && <span className="cg-ai-badge">AI {ai.model}</span>}
+          <CamStateBadge stateKey={running ? 'running' : 'stopped'} meta={meta}/>
+          <button type="button" ref={closeRef} className="mvp-icon-btn" onClick={onClose} aria-label="확대 보기 닫기" title="닫기 (Esc)"><X/></button>
+        </div>
+      </header>
+      <div className="cg-camzoom-body">
+        <div className="cg-camzoom-stage">
+          <SimCamTile key={cam.stand} cam={cam} running={running} reloadTick={reloadTick} onReport={onReport} size="main" startAt={startAt} db={db}/>
+          <button type="button" className="cg-camzoom-nav prev" onClick={() => go(-1)} aria-label="이전 스탠드" title="이전 스탠드 (←)"><ChevronLeft/></button>
+          <button type="button" className="cg-camzoom-nav next" onClick={() => go(1)} aria-label="다음 스탠드" title="다음 스탠드 (→)"><ChevronRight/></button>
+        </div>
+        <SimCamMeta info={report?.info} time={report?.time || 0} running={running} meta={meta} embedded cam={cam} db={db}/>
+      </div>
+    </section>
+  </div>, host);
 }
 
 // 사진으로 AI 검사: CAM-AI 컨테이너(/api/cam-ai, compose 프로필 cam)에 사진 1장을 보내 선형 긁힘 상자를 받는다
