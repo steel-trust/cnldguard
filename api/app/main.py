@@ -432,8 +432,7 @@ def alarm_detail(alarm_id: int, user: dict = Depends(current_user)):
 
 
 # ---------- 표면 카메라 ----------
-SCRATCH_KEYS = ('x1', 'x2', 'y1', 'y2', 'score', 'origin', 'reused')   # 긁힘별 위치(S5 사진 픽셀)·원인 스탠드
-@app.get('/api/surface/coils', tags=['표면'], summary='표면 카메라 5대 판정: 재생 위치까지, 최신 코일부터 (원인 스탠드·긁힘별 위치와 원인·스탠드별 AI 상자)')
+@app.get('/api/surface/coils', tags=['표면'], summary='표면 카메라 5대 판정: 재생 위치까지, 최신 코일부터 (원인 스탠드·스탠드별 AI 상자)')
 def surface_coils(limit: int = Query(20, ge=1, le=200), user: dict = Depends(current_user)):
     allowed = domain_filter(user)
     if allowed is not None and 'surface' not in allowed:
@@ -458,9 +457,7 @@ def surface_coils(limit: int = Query(20, ge=1, le=200), user: dict = Depends(cur
         c = by_coil.get(r['coil_id'])
         if c is None:
             c = by_coil[r['coil_id']] = {'row_num': r['row_num'], 'sim_time': sim_time(r['row_num']),
-                                         't': f.get('t'), 'origin_stands': f.get('origin_stands', []),
-                                         'scratches': [{k: g.get(k) for k in SCRATCH_KEYS} for g in f.get('scratches', [])],
-                                         'stands': []}
+                                         't': f.get('t'), 'origin_stands': f.get('origin_stands', []), 'stands': []}
             items.append(c)
         c['stands'].append({'stand': r['stand'], 'judgment_id': r['judgment_id'], 'decision': r['decision'],
                             'score': r['score'], 'boxes': f.get('boxes', [])})

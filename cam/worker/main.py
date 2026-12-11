@@ -1,9 +1,8 @@
 """cv-worker: 표면 카메라 5대(시뮬레이션) B안 판정기
 
 재생 위치(replay_state)를 따라 코일마다
-  1) S5(출측) 카메라 영상의 그 시각 2장(0.2초 간격)을 선형 긁힘 모델로 판정 → 2장 모두 같은 긁힘이면 확정
-     (같은 긁힘 = 가로 중심 8px 이내. 나란한 긁힘은 따로 셈, 12/11 CV팀)
-  2) 확정된 긁힘들을 같이 S4→S1 카메라로 거슬러 보며(카메라마다 한 번만 추론) 처음 나타난 카메라 = 원인 스탠드
+  1) S5(출측) 카메라 영상의 그 시각 2장(0.2초 간격)을 선형 긁힘 모델로 판정 → 2장 모두 같은 자리면 확정
+  2) 확정된 긁힘마다 S4→S1 카메라를 거슬러 보며 처음 나타난 카메라 = 원인 스탠드
   3) judgment(domain='surface')에 카메라마다 1행 저장 → tcm.feed_surface_alarms 로 경보
 안전장치: 승인(active)된 모델 버전만, 등록 sha256과 같은 파일만, 모델 저장소 안 파일만 연다 (아니면 멈춤)
 영상: CV_VIDEO_DIR/cam_s1.mp4 ~ cam_s5.mp4 (git 밖). 원인 스탠드는 영상 생성 때 무작위로 정한 시뮬레이션 값
@@ -53,7 +52,7 @@ def judge_coil(coil_id: int, row_num: int, detect, start_row: int, sec_per_coil:
     """detect(stand, t) → 그 카메라 그 시각 사진의 상자 목록 [[x1,y1,x2,y2,score], ...]
 
     memory: 코일 사이에 넘기는 dict (없으면 매번 거슬러 봄). 바로 앞 코일에서 원인을 찾은 긁힘과
-    S5에서 같은 긁힘(가로 중심 8px 이내)이면 거슬러 보지 않고 그 원인을 그대로 쓴다 (같은 긁힘이 여러 코일에 걸쳐 보이므로)
+    S5에서 같은 자리(가로 위치)면 거슬러 보지 않고 그 원인을 그대로 쓴다 (같은 긁힘이 여러 코일에 걸쳐 보이므로)
     """
     t = R.video_time(row_num, start_row, sec_per_coil, duration)
     ts = R.frame_times(t, duration)
@@ -67,21 +66,26 @@ def judge_coil(coil_id: int, row_num: int, detect, start_row: int, sec_per_coil:
     prev = memory.get("seen", []) if memory is not None and memory.get("row") == row_num - 1 else []
     exit_found = confirmed(R.EXIT_STAND)
     checked = {R.EXIT_STAND: exit_found}
-    scratches = []
+    origins, reused, seen_now = [], [], []
     for sc in exit_found:
-        known = next((p for p in prev if R.same_line(p, sc)), None)
-        scratches.append({**sc, "origin": known["origin"] if known else None, "reused": known is not None})
-    targets = [g for g in scratches if not g["reused"]]
-    origins, hits = R.trace_all(targets, confirmed)       # 새 긁힘을 같이 추적: 카메라마다 한 번만 추론
-    for g, o in zip(targets, origins):
-        g["origin"] = o
-    checked.update(hits)
+        known = next((p for p in prev if R.same_spot(p, sc)), None)
+        if known is not None:
+            origin = known["origin"]
+            reused.append(origin)
+        else:
+            def seen(stand, sc=sc):
+                hit = [b for b in confirmed(stand) if R.same_spot(b, sc)]
+                lst = checked.setdefault(stand, [])
+                lst.extend(b for b in hit if b not in lst)
+                return bool(hit)
+            origin = R.trace_origin(seen)
+        origins.append(origin)
+        seen_now.append({"x1": sc["x1"], "x2": sc["x2"], "origin": origin})
     if memory is not None:
-        memory.update(row=row_num, seen=scratches)
-    rows = R.judgment_rows(coil_id, checked, scratches, t)
-    reused = sorted({g["origin"] for g in scratches if g["reused"]})
+        memory.update(row=row_num, seen=seen_now)
+    rows = R.judgment_rows(coil_id, checked, origins, t)
     for r in rows:
-        r["features"]["origin_reused"] = reused
+        r["features"]["origin_reused"] = sorted(set(reused))
     return rows
 
 
