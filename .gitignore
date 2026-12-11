@@ -28,6 +28,12 @@ mlartifacts/
 __pycache__/
 .ipynb_checkpoints/
 
+# 앱 설치 파일 — 서버 downloads/ 폴더에만 둔다 (downloads/README.md)
+*.apk
+*.aab
+downloads/*
+!downloads/README.md
+
 # 프론트
 node_modules/
 dist/

@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
-import {Activity, AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, BarChart3, Bell, Check, ClipboardList, Clock3, MessageSquareText, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, ImageUp, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
+import {Activity, AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, BarChart3, Bell, Check, ClipboardList, Clock3, MessageSquareText, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, ImageUp, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Smartphone, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
 import { useAlarmSound } from './useAlarmSound.js';
 import ReportsPanel from './ReportsPanel.jsx';
 import {AccountsPanel, ApprovalHistory, DemoScenarios, HandoverPanel, LifecycleTimeline, MethodCompare, SettingsPanel} from './ExtraPanels.jsx';
@@ -413,6 +413,10 @@ function Login({onLogin, theme, onTheme, notice}) {
         {notice&&!error&&<div className="mvp-warn-inline" role="status">{notice}</div>}
         {error&&<div className="mvp-error" role="alert">{error}</div>}
         <button className="mvp-primary" disabled={busy}>{busy?'서버 인증 중…':'대시보드 접속'}</button>
+        {/* 앱 안(Capacitor)에서는 숨김: 웹으로 들어온 사람에게만 Android 앱 설치 안내 */}
+        {!window.Capacitor?.isNativePlatform?.()&&<a className="cg-app-download" href="/app/">
+          <Smartphone size={15}/><span>휴대폰 앱 설치 (Android)</span><ArrowRight size={14}/>
+        </a>}
       </form>
 
       <aside className="mvp-demo-panel" aria-label="계정 빠른 선택">
