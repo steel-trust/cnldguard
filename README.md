@@ -6,16 +6,31 @@
 
 ## 폴더
 
-| 폴더 | 내용 | 담당 팀 |
+| 폴더 | 내용 | 담당 |
 |---|---|---|
-| `db/` | DB 스키마(`.sql`). DB가 처음 만들어질 때 이름 순서대로 자동 실행 | backend |
-| `api/` | FastAPI | backend |
+| `db/` | DB 스키마(`.sql`). DB가 처음 만들어질 때 이름 순서대로 자동 실행. 이후 변경은 `scripts/apply_*.sh` | backend |
+| `api/` | FastAPI (재생 위치까지만 노출, 역할·담당 분야 권한) | backend |
+| `worker/` | 코일 판정기(B안): 재생 위치를 따라 4분야 판정·경보. 승인 모델 + sha256 일치 파일만 사용 | backend |
+| `cam/` | 표면 판정기(`cam/worker`, 카메라 5대 원인 스탠드), CV 모델 추론·영상 도구(`cam/surface`, `cam/detector`) | backend · CV |
+| `ml/` | 피처 코드(fs_v2 등), 평가·재학습(CT)·게이트, 서버 반영 정보 변환 | data · backend |
+| `airflow/` | 주간 적재·재학습·승인(HITL)·서버 반영 DAG (맥에서만 실행) | backend |
+| `mlflow/` | 실험·모델 기록 서버 (맥에서만 실행) | backend |
 | `web/` | 대시보드 | frontend |
-| `model/` | 전처리·모델 코드 (`.py`) | data |
-| `notebooks/` | EDA·실험 노트북 (1인 1파일) | data |
-| `docs/` | 기획·명세 문서 | PM |
+| `model/` | 데이터팀 전처리·모델 코드 (`.py`) | data |
+| `notebooks/` | EDA·실험 노트북 (1인 1파일, 실행 결과 지우고 커밋) | data |
+| `scripts/` | 테스트(`run_tests.sh`), DB 적용, 모델 등록·전환·서버 반영, GitOps 배포 | backend |
+| `deploy/` | 서버 자동 배포(GitOps) systemd 파일과 테스트 | backend |
+| `docs/` | 기획·명세·테스트 목록(`docs/testing.md`)·분석 문서 | PM · data |
 | `demo/` | 데모 초기화(`init`)와 판정 결과(`db_export`, 라벨 없음) | backend |
+| `downloads/` | 서버에서 내려받는 Android 앱(APK) 폴더 | mobile |
 | `data/` | **git에 올리지 않음.** 파일 5는 `init`이 Zenodo에서 받아 여기에 둔다 | — |
+
+## 운영 구조 (요약)
+
+- 운영 서버: https://cold-guard.kr (AWS EC2 1대, Docker Compose). main에 합치면 서버가 3분 안에 스스로 받아 적용(GitOps, `scripts/gitops_pull.sh`).
+- 판정: `JUDGE_MODE=worker`면 코일 판정기·표면 판정기가 재생 위치를 따라 판정. 기본(`a`)은 미리 적재한 판정 결과를 재생.
+- 모델 교체: 맥 Airflow에서 재학습 → 게이트 → 사람 승인 → MLflow @production → 서버 자동 반영. 정답 라벨은 맥에만 두고 서버·저장소에 두지 않는다.
+- 테스트: `bash scripts/run_tests.sh`(API·DB) 외 목록은 `docs/testing.md`.
 
 ## 실행 (clone → 화면까지 한 번에)
 
