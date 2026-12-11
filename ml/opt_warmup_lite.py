@@ -38,6 +38,7 @@ def register_products(S, df):
 
 
 def main():
+    """판정기에서 바로 할 수 있는 가벼운 새 제품 등록(lite)을 실험 2와 비교한다 (실험 3)"""
     if cv.sha256(cv.PKL) != cv.PKL_SHA:
         raise SystemExit("v2 pkl sha256 불일치")
     proto = joblib.load(cv.PKL)["models"]

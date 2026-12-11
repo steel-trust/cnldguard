@@ -32,6 +32,7 @@ predict_ml = fs_v2.predict_ml
 
 
 def initial_state() -> dict:
+    """판정기 시작 상태: 피처 버전, 기준값 버전 b0, 등록 대기·등록된 새 제품 없음"""
     return {"feature_version": FEATURE_VERSION, "baseline_version": "b0", "last": {}, "pending": {}, "registered": {}}
 
 
@@ -47,6 +48,7 @@ def _residuals(data: pd.DataFrame, S) -> pd.DataFrame:
 
 
 def _with_registered(S, registered: Mapping[str, Mapping[str, list]]):
+    """pkl 정상 기준 S에 판정기가 등록한 새 제품 통계를 더한 사본을 만든다"""
     if not registered:
         return S
     S2 = dict(S)
@@ -61,6 +63,7 @@ def _with_registered(S, registered: Mapping[str, Mapping[str, list]]):
 
 def process_batch(raw: pd.DataFrame, stats: Mapping[str, Any], models: Optional[Mapping[str, Any]] = None,
                   thresholds: Optional[Mapping[str, float]] = None, bundle: Optional[Mapping[str, Any]] = None) -> dict:
+    """fs_v2 + 새 제품 자동 등록: 처음 보는 제품의 첫 코일들을 모아 통계가 차면 제품 보정에 등록한다 (라벨 안 씀)"""
     if bundle is None or "stats" not in bundle:
         raise ValueError("fs_v2n은 pkl 묶음(bundle['stats'])이 필요합니다")
     base = bundle["stats"]

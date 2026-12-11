@@ -38,6 +38,7 @@ _err = None
 
 
 def detector():
+    """YOLO 판정기를 처음 쓸 때 한 번만 연다. 못 열면 오류를 기억하고 503을 돌려준다"""
     global _det, _err
     if _det is None and _err is None:
         try:
@@ -50,6 +51,7 @@ def detector():
 
 
 async def require_login(request: Request):
+    """대시보드 로그인 확인: 받은 쿠키로 API의 /api/auth/me를 불러 본다. AUTH_URL이 없으면(로컬) 통과"""
     if not AUTH_URL:
         return {"username": "local"}
     cookie = request.headers.get("cookie")
@@ -63,6 +65,7 @@ async def require_login(request: Request):
 
 
 def _starts(n):
+    """큰 사진을 TILE 크기로 잘라 볼 때 시작 위치들 (STEP 간격, 마지막 조각이 끝에 닿게)"""
     if n <= TILE:
         return [0]
     xs = list(range(0, n - TILE + 1, STEP))
@@ -72,6 +75,7 @@ def _starts(n):
 
 
 def _nms(boxes, thr=0.4):
+    """겹치는 상자 정리: 점수 높은 순으로 남기고 IoU가 thr 넘게 겹치는 상자는 버린다"""
     boxes = sorted(boxes, key=lambda b: -b[4])
     kept = []
     for b in boxes:
@@ -109,6 +113,7 @@ def run(img, conf):
 
 @app.get("/api/cam-ai/health")
 def health():
+    """상태 확인: 모델을 열 수 있는지와 모델 파일 정보"""
     ready = _det is not None
     if not ready and Path(MODEL_PATH).exists():
         try:
@@ -122,6 +127,7 @@ def health():
 
 @app.post("/api/cam-ai/detect")
 async def detect(request: Request, image: UploadFile = File(...), conf: float | None = None):
+    """'사진으로 AI 검사': 올린 사진(8MB 이하)을 조각내 YOLO로 판정하고 상자 목록을 돌려준다 (로그인 필요)"""
     user = await require_login(request)
     data = await image.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:

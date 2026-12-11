@@ -33,10 +33,12 @@ WEEKS = 4
 
 
 def week_of(r5):
+    """파일 5 행마다 주차(0~3)를 붙인다 (규칙은 ct_rules.week_of)"""
     return ct_rules.week_of(r5["row_num"].to_numpy(), WEEKS)  # 0~3 (규칙은 ct_rules.py, 테스트 tests/test_ct_rules.py)
 
 
 def load_all():
+    """파일 3·4·5를 읽고 파일 5 주차 배열을 함께 돌려준다"""
     r3, r4, r5 = cv.load(3), cv.load(4), cv.load(5)
     return r3, r4, r5, week_of(r5)
 
@@ -48,6 +50,7 @@ def judge(bundle, raw_all, rows):
 
 
 def gate(cand, act):
+    """게이트 비교 (ct_rules.gate): 4개 분야 모두 재현율 >=, 오경보/1000 <=, 놓침 <= 이면 통과"""
     return ct_rules.gate(cand, act, fb.TYPES)
 
 
@@ -68,6 +71,7 @@ def load_state():
 
 
 def exp_name():
+    """MLflow 실험 이름 (store 폴더 이름으로 구분)"""
     return "coldguard-ct-tune" if CT.name == "ct_tune" else f"coldguard-{CT.name}"
 
 
@@ -93,6 +97,7 @@ def registry(run_id, ver, alias, tags):
 
 
 def set_alias(version, alias, run_id=None, tag=None):
+    """MLflow 레지스트리 버전에 별칭(@production 등)을 붙인다. MLflow가 없으면 건너뜀"""
     try:
         from mlflow import MlflowClient
         c = MlflowClient()
@@ -125,6 +130,7 @@ def log_v10(state):
 
 
 def run_round(k, state, data, auto_approve, tune=False):
+    """CT 회차 k: 학습(파일 3·4 + 5번 1~k주차, 정상 기준 다시 만듦) → k+1주차 채점 → 운영 모델과 게이트 비교 → 결과·상태 저장"""
     r3, r4, r5, wk = data
     if not state["rounds"]:
         log_v10(state)
@@ -229,6 +235,7 @@ def run_round(k, state, data, auto_approve, tune=False):
 
 
 def main():
+    """명령줄: --round(한 회차) / --all(전체 시뮬레이션) / --promote(승인된 후보를 운영으로)"""
     ap = argparse.ArgumentParser()
     ap.add_argument("--round", type=int, choices=[0, 1, 2, 3], help="0 = 다음 회차 자동")
     ap.add_argument("--all", action="store_true")

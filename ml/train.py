@@ -52,6 +52,7 @@ def train(train_df: pd.DataFrame, stats: dict, like: dict, only: list[str] | Non
 
 
 def main() -> None:
+    """명령줄: 학습 CSV로 4개 모델을 같은 설정으로 다시 학습 → 파일 5 평가 → 모델 폴더 저장 → MLflow 기록"""
     ap = argparse.ArgumentParser()
     ap.add_argument("--train", action="append", required=True, help="파일번호=CSV (3, 4)")
     ap.add_argument("--eval", required=True, help="파일번호=CSV (5)")

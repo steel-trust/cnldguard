@@ -30,6 +30,7 @@ METHODS = ["base", "stats", "ct"]
 
 
 def main():
+    """새 제품 처음 N코일을 정상으로 가정해 받아들이는 방법들을 제품 단위로 비교한다 (실험 2)"""
     if cv.sha256(cv.PKL) != cv.PKL_SHA:
         raise SystemExit("v2 pkl sha256 불일치")
     proto = joblib.load(cv.PKL)["models"]

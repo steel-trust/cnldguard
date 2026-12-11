@@ -34,6 +34,7 @@ FIXED = "--fixed" in sys.argv  # 경보선 0.5 고정 (v10 확정 규칙)
 
 
 def sha256(p):
+    """파일 sha256 (모델팀 v2 pkl을 열기 전에 대조)"""
     h = hashlib.sha256()
     with open(p, "rb") as f:
         for c in iter(lambda: f.read(1 << 20), b""):
@@ -42,6 +43,7 @@ def sha256(p):
 
 
 def load(fid):
+    """학습 CSV(파일 번호 fid)를 읽고 data_id·row_num·coil_id 열을 붙인다 (맥 로컬 라벨 포함 파일)"""
     raw = pd.read_csv(TRAIN / f"tcm5_dataset_{fid}.csv")
     raw.insert(0, "data_id", fid)
     raw.insert(1, "row_num", np.arange(len(raw)))
@@ -50,12 +52,14 @@ def load(fid):
 
 
 def features(raws, S):
+    """여러 파일을 이어 붙여 정상 기준 S로 판정 피처(X)와 정답(Y)을 만든다 (직전 코일 값 때문에 이어서 계산)"""
     raw = pd.concat(raws, ignore_index=True)
     _, _, master = fb.build_model_features(raw.drop(columns=fb.ANOMALY_COLUMNS), S)
     return master[fb.FEATURES], fb.make_labels(raw).reset_index(drop=True)
 
 
 def fit_models(proto, X, Y):
+    """모델팀 v2 모델 설정을 복제해 분야별로 다시 학습한다 (압하는 4개 라벨 함께, 나머지는 분야 라벨)"""
     m = {}
     for typ in fb.TYPES:
         m[typ] = clone(proto[typ])
@@ -64,6 +68,7 @@ def fit_models(proto, X, Y):
 
 
 def probs(models, X):
+    """분야별 이상 확률 (압하는 다중 출력 모델에서 압하 출력만)"""
     out = {}
     for typ, m in models.items():
         if typ == "reduction":
@@ -75,6 +80,7 @@ def probs(models, X):
 
 
 def score(p, Y, thr):
+    """경보선 thr로 분야별 TP·FN·FP·재현율·오경보/1000과 합계(정상 1000코일당 통합 오경보)를 계산한다"""
     r = {}
     normal = Y[fb.TARGETS].eq(0).all(axis=1).to_numpy()
     any_alarm = np.zeros(len(Y), bool)
@@ -150,6 +156,7 @@ def select(p, Y):
 
 
 def main():
+    """기준 모델 v10 만들기: v2 pkl을 sha256 확인 후 열고, 파일 3·4로 학습·경보선(0.5 고정 또는 교차검증) → 파일 5 채점 → models/v10 저장"""
     if sha256(PKL) != PKL_SHA:
         raise SystemExit("v2 pkl sha256 불일치")
     b = joblib.load(PKL)

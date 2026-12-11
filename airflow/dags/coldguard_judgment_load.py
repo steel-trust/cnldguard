@@ -34,9 +34,11 @@ EXPECTED_ROWS = {"workroll": 100025, "bearing": 100025, "electrical": 100025, "r
     tags=["coldguard", "judgment"],
 )
 def coldguard_judgment_load():
+    """미리 계산한 판정 결과(demo/db_export)를 DB에 적재하는 DAG (A안 재판정 적재)"""
 
     @task(task_id="check_export")
     def check_export() -> list[str]:
+        """rules.json과 분야별 판정 파일이 있는지, 파일 이름이 규칙과 맞는지 확인하고 적재할 파일 목록을 돌려준다"""
         rules_path = EXPORT_DIR / "rules.json"
         if not rules_path.is_file():
             raise FileNotFoundError(f"rules.json이 없습니다: {rules_path}")
@@ -72,6 +74,7 @@ def coldguard_judgment_load():
     @task.bash(task_id="load_domain", max_active_tis_per_dag=1, retries=2,
                retry_delay=timedelta(seconds=30))
     def load_domain(file_name: str) -> str:
+        """분야 파일 하나를 임시 폴더로 복사해 적재 스크립트로 넣는 bash 명령을 만든다"""
         return f"""
 set -euo pipefail
 WORK=$(mktemp -d)
@@ -89,6 +92,7 @@ PSQL="psql -v ON_ERROR_STOP=1 -q" bash /scripts/load_judgment.sh "$WORK"
     # Airflow가 실패를 알 수 있도록 DB를 직접 보고 한 번 더 확인한다
     @task(task_id="verify_load")
     def verify_load(files: list[str]) -> dict:
+        """적재 뒤 규칙별 판정 행 수와 점검(inspect) 수를 기대값과 대조한다"""
         expected = {FILE_RE.match(f).group(1): FILE_RE.match(f).group(2) for f in files}
         hook = PostgresHook(postgres_conn_id=CONN_ID)
         rows = hook.get_records("""

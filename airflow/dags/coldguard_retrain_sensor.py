@@ -49,6 +49,7 @@ def _run(sql, args=(), fetch=False, many=False):
 
 
 def gate_check(base: dict, cand: dict) -> dict:
+    """게이트: 후보가 기준보다 재현율 >=, 오경보/1000 <=, 놓침 <= 이면 통과"""
     checks = []
     for key, op in GATE_RULES:
         b, c = base.get(key), cand.get(key)
@@ -73,9 +74,11 @@ def gate_check(base: dict, cand: dict) -> dict:
     tags=["coldguard", "mlops"],
 )
 def coldguard_retrain_sensor():
+    """드리프트 기반 재학습 DAG (초기 설계). 운영 흐름은 coldguard_ct_weekly가 대신한다"""
 
     @task
     def start_jobs() -> dict:
+        """운영 모델 정보를 읽고 재학습 작업 기록(retrain_job)을 만든다. 같은 tag 폴더가 있으면 거부"""
         ctx = get_current_context()
         trigger, tag = ctx["params"]["trigger"], ctx["params"]["tag"]
         if (MODEL_STORE / tag).exists():
@@ -109,6 +112,7 @@ def coldguard_retrain_sensor():
 
     @task
     def check_drift(run: dict) -> dict:
+        """최근 드리프트 기록으로 재학습할지 정한다 (수동 실행이면 항상)"""
         if run["trigger"] == "manual":
             return {"retrain": True, "reason": "수동 실행"}
         vid = run["base"]["reduction"]["version_id"]        # 판정기는 운영 버전마다 같은 입력 드리프트를 기록
@@ -126,6 +130,7 @@ def coldguard_retrain_sensor():
 
     @task
     def train(run: dict, drift: dict) -> dict | None:
+        """학습 CSV(파일 3·4·5)로 후보 모델을 학습한다. 재학습하지 않기로 했으면 None"""
         print(f"드리프트 판단: {drift['reason']}")
         if not drift["retrain"]:
             return None
@@ -150,6 +155,7 @@ def coldguard_retrain_sensor():
 
     @task
     def evaluate(run: dict, cand: dict | None) -> dict | None:
+        """후보를 분야마다 비교 기준과 게이트 비교한다"""
         if not cand:
             return None
         gates = {}
@@ -166,6 +172,7 @@ def coldguard_retrain_sensor():
 
     @task
     def register(run: dict, cand: dict | None, gates: dict | None) -> dict:
+        """후보를 분야별 규칙·모델 버전으로 등록한다 (통과 = candidate, 탈락 = rejected). 운영 교체는 승인 뒤"""
         if not cand or not cand.get("artifact_path") or gates is None:
             return {"versions": {}, "note": "등록 안 함 (학습 안 함)"}
         versions = {}
@@ -196,6 +203,7 @@ def coldguard_retrain_sensor():
 
     @task(trigger_rule="all_success")
     def mark_succeeded(run: dict, drift: dict, result: dict):
+        """재학습 작업을 성공으로 기록한다"""
         for d, job_id in run["jobs"].items():
             v = result["versions"].get(d, {})
             note = f"{drift['reason']} · {v.get('status', '-')} · {result['note']}"
@@ -205,6 +213,7 @@ def coldguard_retrain_sensor():
 
     @task(trigger_rule="one_failed")
     def mark_failed():
+        """앞 단계가 실패하면 진행 중인 재학습 작업을 실패로 기록한다"""
         run_id = get_current_context()["run_id"]
         _run("UPDATE tcm.retrain_job SET status = 'failed', finished_at = now(), "
              "note = coalesce(note, '') || '실패: Airflow 로그 확인' WHERE dag_run_id = %s AND status = 'running'",

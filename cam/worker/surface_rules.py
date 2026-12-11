@@ -15,16 +15,19 @@ MIN_OVERLAP = 0.5     # 가로 겹침 비율 (좁은 쪽 폭 기준) 이 이상�
 
 
 def video_time(row_num: int, start_row: int, sec_per_coil: float, duration: float) -> float:
+    """코일 행 → 영상 시각(초). 코일마다 sec_per_coil초씩, 영상 길이로 나눈 나머지 (반복 재생)"""
     if row_num < start_row:
         raise ValueError(f"재생 시작 행({start_row}) 이전 코일은 표면 영상이 없습니다: {row_num}")
     return round(((row_num - start_row) * sec_per_coil) % duration, 6)
 
 
 def frame_times(t: float, duration: float, n: int = 2, gap: float = FRAME_GAP) -> list[float]:
+    """한 코일에서 볼 사진 시각들: t부터 gap(0.2초) 간격으로 n장"""
     return [round((t + i * gap) % duration, 6) for i in range(n)]
 
 
 def _overlap(a, b) -> float:
+    """두 가로 구간의 겹침 비율 (좁은 쪽 폭 기준, 0~1)"""
     inter = min(a[1], b[1]) - max(a[0], b[0])
     if inter <= 0:
         return 0.0
@@ -65,6 +68,7 @@ def confirm(frames: list[list]) -> list[dict]:
 
 
 def same_spot(a: dict, b: dict) -> bool:
+    """두 긁힘이 같은 자리인지 (가로 겹침 MIN_OVERLAP 이상)"""
     return _overlap((a["x1"], a["x2"]), (b["x1"], b["x2"])) >= MIN_OVERLAP
 
 
@@ -79,6 +83,7 @@ def trace_origin(seen_at: Callable[[int], bool]) -> int:
 
 
 def judgment_rows(coil_id: int, checked: dict[int, list[dict]], origins: list[int], t: float) -> list[dict]:
+    """카메라마다 판정 행 1개: 원인 스탠드 = inspect, 긁힘이 보이면 watch, 없으면 normal. 점수는 그 카메라의 가장 높은 YOLO 점수"""
     rows = []
     for stand in sorted(checked, reverse=True):
         found = checked[stand]

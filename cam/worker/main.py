@@ -42,6 +42,7 @@ class StopWorker(RuntimeError):
 
 
 def _on_term(*_):
+    """SIGTERM(컨테이너 종료)을 받으면 지금 묶음을 끝내고 멈추도록 표시한다"""
     global _stop
     _stop = True
 
@@ -59,6 +60,7 @@ def judge_coil(coil_id: int, row_num: int, detect, start_row: int, sec_per_coil:
     cache: dict[int, list[dict]] = {}
 
     def confirmed(stand: int) -> list[dict]:
+        """카메라 하나의 사진 2장을 한 번만 판정해 확정 긁힘을 캐시한다 (같은 코일에서 다시 부르면 캐시 사용)"""
         if stand not in cache:
             cache[stand] = R.confirm([detect(stand, x) for x in ts])
         return cache[stand]
@@ -90,6 +92,7 @@ def judge_coil(coil_id: int, row_num: int, detect, start_row: int, sec_per_coil:
 
 
 def check_model(run: dict) -> tuple[Path, str, float]:
+    """표면 모델 안전장치: 승인(active) 버전인지, 모델 저장소 안 파일인지, sha256이 등록값과 같은지 확인한다. 아니면 멈춤"""
     if run.get("version_status") != "active":
         raise StopWorker("표면 운영 실행의 모델 버전이 active가 아닙니다 (승인 전 모델은 판정에 쓰지 않음)")
     p = Path(run["artifact_path"]).resolve()
@@ -130,6 +133,7 @@ def rows_to_judge(rows: list[int], already: set[int]) -> list[int]:
 class Cameras:
     """cam_s1~5.mp4 에서 시각 t의 프레임을 꺼내 모델로 판정"""
     def __init__(self, model_path: Path, kind: str, conf: float):
+        """모델(ONNX)과 카메라 5대 영상을 연다. 영상이 없거나 길이가 서로 다르면 멈춘다"""
         import cv2  # noqa: F401  (컨테이너에만 설치)
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from linear_infer import Detector
@@ -151,6 +155,7 @@ class Cameras:
             self.caps[s] = cap
 
     def detect(self, stand: int, t: float) -> list:
+        """카메라 stand의 영상에서 t초 프레임을 꺼내 YOLO로 판정한 상자 목록 [[x1,y1,x2,y2,score], ...]"""
         cap = self.caps[stand]
         cap.set(self.cv2.CAP_PROP_POS_MSEC, t * 1000)
         ok, img = cap.read()
@@ -161,6 +166,7 @@ class Cameras:
 
 # ---------- DB ----------
 def active_run(conn):
+    """표면 운영 실행(model_run)과 모델 버전 정보(상태·경로·sha256)를 읽는다"""
     return conn.execute("""
         SELECT m.run_id, r.rule_version, r.params, v.status AS version_status, v.artifact_path, v.sha256
         FROM tcm.model_run m JOIN tcm.rule r USING (rule_version)
@@ -169,6 +175,7 @@ def active_run(conn):
 
 
 def step(conn, state: dict) -> bool:
+    """한 바퀴: 재생 위치까지 아직 판정 안 한 코일을 조금씩(BATCH) 판정·저장하고 표면 경보를 만든다. 일한 게 있으면 True"""
     run = active_run(conn)
     if run is None:
         raise StopWorker("표면 운영 실행(model_run, domain=surface)이 없습니다")
@@ -216,6 +223,7 @@ def step(conn, state: dict) -> bool:
 
 
 def main() -> None:
+    """표면 판정기 본체: DB 잠금(한 대만 실행)을 잡고 step을 반복한다. 설정 오류면 10초 뒤 다시 확인"""
     import psycopg
     from psycopg.rows import dict_row
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

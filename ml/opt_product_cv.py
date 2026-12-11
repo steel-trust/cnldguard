@@ -61,6 +61,7 @@ def product_folds(common, k=K):
 
 
 def run_cv(config, raw, labels, common, proto):
+    """설정 하나를 파일 3·4 제품 단위 교차검증(제품을 통째로 빼서 검증)으로 채점한다"""
     use(config)
     fold = product_folds(common)
     oof = {t: np.zeros(len(raw)) for t in fb.TYPES}
@@ -81,6 +82,7 @@ def run_cv(config, raw, labels, common, proto):
 
 
 def main():
+    """미리 정한 설정들을 제품 단위 교차검증으로 비교해 출력한다 (파일 5는 보지 않음)"""
     ap = argparse.ArgumentParser()
     ap.add_argument("--final", choices=CONFIGS, default=None, help="고른 설정으로 3·4 전체 학습 후 파일 5 한 번 채점")
     a = ap.parse_args()

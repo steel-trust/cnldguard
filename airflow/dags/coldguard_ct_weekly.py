@@ -37,6 +37,7 @@ WEEK_LANDED = Asset(name="coldguard_week_landed", uri="file:///srv/coldguard/mod
 
 
 def _ct(args: list[str]):
+    """ml/ct_weekly.py를 하위 프로세스로 실행한다 (stderr를 stdout으로 합쳐 Airflow 로그에 ERROR로 찍히지 않게)"""
     cmd = ["python", str(ML_DIR / "ct_weekly.py"), *args]
     print(" ".join(cmd))
     # stderr를 stdout으로 합친다: MLflow 안내 메시지(INFO)가 stderr로 나와 Airflow 로그에 ERROR로 찍히는 것 방지
@@ -54,9 +55,11 @@ def _ct(args: list[str]):
     tags=["coldguard", "mlops", "ct"],
 )
 def coldguard_ct_weekly():
+    """주차별 재학습(CT) DAG: 주차 데이터가 들어오면 재학습 → 게이트 → 사람 승인 → MLflow 승격 → 서버 반영"""
 
     @task.short_circuit
     def which_round():
+        """들어온 주차(Asset 이벤트)로 이번 회차를 정한다. 할 회차가 없으면 건너뜀"""
         ctx = get_current_context()
         extra = {}
         for evs in (ctx.get("triggering_asset_events") or {}).values():
@@ -78,6 +81,7 @@ def coldguard_ct_weekly():
 
     @task
     def retrain_and_score(run: dict) -> dict:
+        """회차 k 재학습과 다음 주차 채점. 후보와 운영 모델의 분야별 놓침·오경보를 로그에 남긴다"""
         k, ver = run["round"], f"v{10 + run['round']}"
         _ct(["--round", str(k), "--dir", run["store"]])
         m = json.loads((MODEL_STORE / run["store"] / ver / "metrics.json").read_text())
@@ -96,6 +100,7 @@ def coldguard_ct_weekly():
 
     @task.short_circuit(ignore_downstream_trigger_rules=False)
     def gate_passed(r: dict) -> bool:
+        """게이트를 통과했을 때만 승인 단계로 간다"""
         return bool(r["gate_pass"])
 
     x = "ti.xcom_pull(task_ids='retrain_and_score')"
@@ -114,10 +119,12 @@ def coldguard_ct_weekly():
 
     @task
     def promote(r: dict):
+        """승인된 후보를 운영 모델로 기록하고 MLflow @production으로 지정한다"""
         _ct(["--promote", r["version"], "--dir", r["store"]])
 
     @task
     def deploy_to_server(r: dict):
+        """승격된 모델을 서버로 보내 등록·전환한다 (publish_ct_model.sh). DEPLOY_SERVER가 없으면 건너뜀"""
         if not os.getenv("DEPLOY_SERVER"):
             print("■ DEPLOY_SERVER 비어 있음 → 서버 반영 건너뜀 (맥 MLflow·state.json만 바뀜)")
             return
@@ -126,6 +133,7 @@ def coldguard_ct_weekly():
 
     @task(trigger_rule="none_failed")
     def summary(r: dict):
+        """이번 회차 결과(교체·유지)와 현재 운영 모델을 로그에 남긴다"""
         state = json.loads((MODEL_STORE / r["store"] / "state.json").read_text())
         rr = state["rounds"][str(r["round"])]
         how = ("승인 → 교체" if rr["active_after"] == rr["version"] else
