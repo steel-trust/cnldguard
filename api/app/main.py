@@ -4,6 +4,12 @@
 - 인증: POST /api/auth/login → HttpOnly 세션 쿠키
 - 미래 차단: 모든 조회는 재생 위치(row_num) 이하만 돌려준다
 - 정답 라벨은 DB에 없고, 이 API도 다루지 않는다
+
+파일 구성 (위에서 아래 순서)
+  설정·공통(에러 형식, DB 연결) → 재생기 → 인증 → 상태 → 재생 → 경보 → 작업롤 → 표면 카메라
+  → 판정 → 분석 리포트 → 조치 → 승인 → 판정 방법 비교 → 계정 관리 → MLOps(모델 승인·되돌리기)
+업무 규칙(경보 상태 전이, 승인 권한 등)의 최종 판단은 DB 트리거·함수(db/05_logic.sql 등)가 하고,
+이 API는 흔한 잘못을 먼저 걸러 알아보기 쉬운 메시지를 주는 역할이다.
 """
 import hashlib
 import os
@@ -90,13 +96,22 @@ def _validation_error(_: Request, e: RequestValidationError):
     return JSONResponse(status_code=422, content={'error': {'code': 'invalid_input', 'message': '입력값을 확인하세요', 'detail': e.errors()}})
 
 
+# 여러 SQL이 같이 쓰는 조각
+# 계정의 담당 분야 목록(없으면 빈 배열). tcm.app_user u LEFT JOIN tcm.user_scope s 와 GROUP BY u.user_id 가 필요하다
+USER_DOMAINS_SQL = "coalesce(array_agg(s.domain ORDER BY s.domain) FILTER (WHERE s.domain IS NOT NULL), '{}') AS domains"
+# 담당 분야 제한: %(domains)s가 NULL(전 분야 계정)이면 제한 없음. 별칭은 경보 테이블 기준으로 {t}에 넣는다
+DOMAIN_SCOPE_SQL = '(%(domains)s::text[] IS NULL OR {t}.domain = ANY(%(domains)s::text[]))'
+
+
 @contextmanager
 def db():
+    """요청마다 짧게 여는 DB 연결. with 블록이 정상으로 끝나면 커밋, 예외면 롤백된다 (psycopg 기본 동작)"""
     with psycopg.connect(DB_DSN, row_factory=dict_row, connect_timeout=3) as conn:
         yield conn
 
 
 def sim_time(row_num: Optional[int]) -> Optional[str]:
+    """행 번호 → 가상 시각(ISO 문자열). 원본 데이터에 시각이 없어 코일 1개 = 2분으로 만든다"""
     return None if row_num is None else (SIM_BASE + SIM_STEP * row_num).isoformat()
 
 
@@ -119,6 +134,12 @@ def db_error(e: psycopg.Error) -> ApiError:
 
 # ---------- 재생기 (메모리 상태, 서버 1개 기준) ----------
 class Replay:
+    """재생 위치(지금 몇 번째 코일까지 보이는지)를 메모리에 들고 있는 시계.
+
+    타이머 스레드 없이, 누군가 API를 부를 때마다 _advance()가 지난 시간만큼 위치를 한 번에 당긴다.
+    위치가 앞으로 가면 _feed()가 그 구간의 경보를 만든다(A안) 또는 위치를 DB에 알린다(B안).
+    서버 프로세스 1개를 전제로 한다 (여러 개를 띄우면 각자 다른 위치를 갖게 됨)."""
+
     def __init__(self):
         self.lock = threading.Lock()
         self.row = REPLAY_START          # 현재 재생 위치 (이 행까지 보임)
@@ -128,6 +149,7 @@ class Replay:
         self.t0 = time.monotonic()
 
     def _advance(self):
+        """재생 중이면 마지막으로 계산한 뒤 흐른 시간 × 속도만큼 위치를 옮긴다 (남는 소수 시간은 t0에 남겨 둠)"""
         if self.playing:
             now = time.monotonic()
             step = int((now - self.t0) * self.speed)
@@ -138,6 +160,7 @@ class Replay:
                 self.playing = False
 
     def _feed(self):
+        """새로 보이게 된 구간 (fed, row]의 경보를 만든다. 이미 만든 구간은 다시 하지 않아 매 요청 비용이 작다"""
         if JUDGE_MODE == 'worker':
             # B안: 위치만 알린다. 판정기가 이 위치까지 판정하고 경보를 만든다
             if self.row != self.fed:
@@ -159,6 +182,7 @@ class Replay:
             self._feed()
 
     def current(self) -> int:
+        """지금 재생 위치. 조회 API는 모두 이 값 이하의 행만 돌려준다 (미래 차단)"""
         with self.lock:
             self._advance()
             self._feed()
@@ -199,12 +223,14 @@ replay = Replay()
 
 
 # ---------- 인증 ----------
-SESSION_USER_SQL = """
-SELECT u.user_id, u.username, u.role, u.password_hash,
-       coalesce(array_agg(s.domain ORDER BY s.domain) FILTER (WHERE s.domain IS NOT NULL), '{}') AS domains
+# 로그인·세션 확인에 쓰는 계정 조회 (담당 분야 포함). WHERE 조건만 바꿔 쓴다
+AUTH_USER_SQL = f"""
+SELECT u.user_id, u.username, u.role, u.must_change_password, u.password_hash, {USER_DOMAINS_SQL}
 FROM tcm.app_user u LEFT JOIN tcm.user_scope s USING (user_id)
-WHERE u.user_id = %s AND u.is_active
+WHERE u.is_active AND {{where}}
 GROUP BY u.user_id"""
+SESSION_USER_SQL = AUTH_USER_SQL.replace('{where}', 'u.user_id = %s')
+LOGIN_SQL = AUTH_USER_SQL.replace('{where}', 'u.username = %s AND u.password_hash = crypt(%s, u.password_hash)')
 
 
 def pw_version(password_hash: str) -> str:
@@ -212,8 +238,13 @@ def pw_version(password_hash: str) -> str:
     return hashlib.sha256(password_hash.encode()).hexdigest()[:16]
 
 
+def session_user(row: dict) -> dict:
+    """세션 쿠키에 넣는 사용자 정보 (비밀번호 해시는 넣지 않는다)"""
+    return {'user_id': row['user_id'], 'username': row['username'], 'role': row['role'], 'domains': list(row['domains'])}
+
+
 def set_session_user(request: Request, row: dict) -> dict:
-    user = {'user_id': row['user_id'], 'username': row['username'], 'role': row['role'], 'domains': list(row['domains'])}
+    user = session_user(row)
     request.session['user'] = user
     request.session['pwv'] = pw_version(row['password_hash'])
     return user
@@ -230,14 +261,22 @@ def current_user(request: Request) -> dict:
     if not row or request.session.get('pwv') != pw_version(row['password_hash']):
         request.session.clear()
         raise ApiError(401, 'unauthorized', '계정 정보가 바뀌어 다시 로그인해야 합니다')
-    fresh = {'user_id': row['user_id'], 'username': row['username'], 'role': row['role'], 'domains': list(row['domains'])}
-    if fresh != u:
+    fresh = session_user(row)
+    if fresh != u:                      # 바뀐 게 있을 때만 쿠키를 다시 쓴다
         request.session['user'] = fresh
     return fresh
 
 
 def domain_filter(user: dict) -> Optional[list]:
+    """SQL 담당 분야 제한에 넘길 값: 전 분야('all') 계정이면 None(제한 없음), 아니면 분야 목록"""
     return None if 'all' in user['domains'] else user['domains']
+
+
+def check_domain(user: dict, domain: Optional[str], what: str) -> None:
+    """담당 분야가 아닌 데이터를 열면 403. what은 메시지에 들어갈 대상 이름 (예: '경보', '판정')"""
+    allowed = domain_filter(user)
+    if allowed is not None and domain not in allowed:
+        raise ApiError(403, 'forbidden', f'담당 분야가 아닌 {what}입니다')
 
 
 class LoginIn(BaseModel):
@@ -248,12 +287,8 @@ class LoginIn(BaseModel):
 @app.post('/api/auth/login', tags=['인증'], summary='API-17 로그인 (세션 쿠키 발급)')
 def login(body: LoginIn, request: Request):
     with db() as conn:
-        u = conn.execute(
-            """SELECT u.user_id, u.username, u.role, u.must_change_password, u.password_hash,
-                      coalesce(array_agg(s.domain ORDER BY s.domain) FILTER (WHERE s.domain IS NOT NULL), '{}') AS domains
-               FROM tcm.app_user u LEFT JOIN tcm.user_scope s USING (user_id)
-               WHERE u.username = %s AND u.is_active AND u.password_hash = crypt(%s, u.password_hash)
-               GROUP BY u.user_id""", (body.username, body.password)).fetchone()
+        # 비밀번호 비교는 DB(pgcrypto crypt)에서 한다: 해시를 앱으로 꺼내 비교하지 않음
+        u = conn.execute(LOGIN_SQL, (body.username, body.password)).fetchone()
     if not u:
         raise ApiError(401, 'login_failed', '아이디 또는 비밀번호가 틀렸습니다')
     user = set_session_user(request, u)
@@ -265,10 +300,9 @@ def login_accounts():
     if not LOGIN_ACCOUNT_LIST:
         raise ApiError(404, 'not_found', '계정 목록을 공개하지 않습니다')
     with db() as conn:
-        rows = conn.execute("""SELECT u.username, u.role,
-                                       coalesce(array_agg(s.domain ORDER BY s.domain) FILTER (WHERE s.domain IS NOT NULL), '{}') AS domains
-                                FROM tcm.app_user u LEFT JOIN tcm.user_scope s USING (user_id)
-                                WHERE u.is_active GROUP BY u.user_id ORDER BY u.user_id""").fetchall()
+        rows = conn.execute(f"""SELECT u.username, u.role, {USER_DOMAINS_SQL}
+                                 FROM tcm.app_user u LEFT JOIN tcm.user_scope s USING (user_id)
+                                 WHERE u.is_active GROUP BY u.user_id ORDER BY u.user_id""").fetchall()
     return {'items': [{'username': r['username'], 'role': r['role'], 'domains': list(r['domains'])} for r in rows]}
 
 
@@ -328,11 +362,15 @@ def replay_post(body: ReplayIn, user: dict = Depends(current_user)):
 
 
 # ---------- 경보 ----------
-ALARM_SQL = """
+# 경보 1건 = 같은 묶음(분야·스탠드·롤)의 연속 판정. first = 처음 경보가 난 판정, latest = 재생 위치까지 본 마지막 판정
+# latest는 미래 차단 때문에 "a.latest_judgment_id가 아직 안 보이면 first"로 LATERAL에서 고른다.
+# 경보 목록·상세·조치·분석 리포트가 모두 이 SELECT/FROM을 같이 쓰고, 행 범위 조건만 다르게 붙인다.
+ALARM_BASE_SQL = """
 SELECT a.alarm_id, a.domain, a.group_key, a.stand, a.occurrence, a.status, a.created_at, a.updated_at,
        f.judgment_id AS first_judgment_id, f.row_num AS first_row,
-       l.judgment_id AS latest_judgment_id, l.row_num AS latest_row,
+       l.judgment_id AS latest_judgment_id, l.row_num AS latest_row, l.coil_id AS latest_coil_id,
        l.score, l.prob, l.decision, l.roll_id, r.rule_version, r.model_name,
+       (r.params->>'threshold')::float AS threshold,
        cs.roll_campaign, cs.coils_since_install, cs.work_roll_mileage
 FROM tcm.alarm a
 JOIN tcm.model_run m ON m.run_id = a.run_id AND m.is_active
@@ -343,8 +381,10 @@ JOIN LATERAL (
     WHERE j.judgment_id IN (a.first_judgment_id, a.latest_judgment_id) AND j.row_num <= %(upto)s
     ORDER BY j.row_num DESC LIMIT 1) l ON true
 LEFT JOIN tcm.coil_stand cs ON cs.coil_id = l.coil_id AND cs.stand = l.stand
-WHERE NOT a.is_test AND a.deleted_at IS NULL AND a.data_id = %(data_id)s AND f.row_num <= %(upto)s
+WHERE NOT a.is_test AND a.deleted_at IS NULL AND a.data_id = %(data_id)s
 """
+# 경보 목록·상세: 첫 판정이 재생 위치 이하인 경보 (뒤에 조건을 AND로 더 붙인다)
+ALARM_SQL = ALARM_BASE_SQL + '  AND f.row_num <= %(upto)s\n'
 
 
 def rul_coils(coils: Optional[int], mileage: Optional[float]) -> Optional[int]:
@@ -355,6 +395,7 @@ def rul_coils(coils: Optional[int], mileage: Optional[float]) -> Optional[int]:
 
 
 def alarm_row(r: dict) -> dict:
+    """경보 SQL 한 행 → API 응답 모양 (first/latest 판정, 요약 점수, 장착 롤과 RUL)"""
     return {
         'alarm_id': r['alarm_id'], 'domain': r['domain'], 'group_key': r['group_key'], 'stand': r['stand'],
         'occurrence': r['occurrence'], 'status': r['status'],
@@ -377,7 +418,9 @@ def alarms(status: Optional[Literal['all', 'open', 'acknowledged', 'in_progress'
     status = None if status == 'all' else status
     domain = None if domain == 'all' else domain
     upto = replay.current()
-    sql = ALARM_SQL + """ AND (%(domains)s::text[] IS NULL OR a.domain = ANY(%(domains)s::text[]))
+    # 조건이 비면(NULL) 그 조건을 건너뛰는 방식이라 SQL 하나로 모든 필터 조합을 처리한다.
+    # 페이지 넘김은 OFFSET 대신 "직전 마지막 alarm_id보다 작은 것"(keyset)이라 뒤 페이지도 빠르다
+    sql = ALARM_SQL + "  AND " + DOMAIN_SCOPE_SQL.format(t='a') + """
         AND (%(status)s::text IS NULL OR a.status = %(status)s::text)
         AND (%(domain)s::text IS NULL OR a.domain = %(domain)s::text)
         AND (%(before)s::bigint IS NULL OR a.alarm_id < %(before)s::bigint)
@@ -390,17 +433,17 @@ def alarms(status: Optional[Literal['all', 'open', 'acknowledged', 'in_progress'
 
 
 def get_alarm(conn, alarm_id: int, upto: int, user: dict) -> dict:
-    r = conn.execute(ALARM_SQL + ' AND a.alarm_id = %(alarm_id)s',
+    """경보 1건 (재생 위치 전이면 404, 담당 분야가 아니면 403)"""
+    r = conn.execute(ALARM_SQL + '  AND a.alarm_id = %(alarm_id)s',
                      {'upto': upto, 'data_id': DATA_ID, 'alarm_id': alarm_id}).fetchone()
     if not r:
         raise ApiError(404, 'not_found', '경보가 없거나 아직 재생 위치에 도달하지 않았습니다')
-    allowed = domain_filter(user)
-    if allowed is not None and r['domain'] not in allowed:
-        raise ApiError(403, 'forbidden', '담당 분야가 아닌 경보입니다')
+    check_domain(user, r['domain'], '경보')
     return r
 
 
 def actions_of(conn, alarm_id: int) -> list:
+    """경보의 조치 이력 (교체 요청이면 승인·반려 결과까지)"""
     return conn.execute(
         """SELECT a.action_id, a.action_type, u.username, a.basis_judgment_id, a.reason, a.memo, a.created_at,
                   p.result AS approval_result, pu.username AS approver, p.reason AS approval_reason, p.decided_at
@@ -414,6 +457,7 @@ def alarm_detail(alarm_id: int, user: dict = Depends(current_user)):
     upto = replay.current()
     with db() as conn:
         r = get_alarm(conn, alarm_id, upto, user)
+        # 판정 추이: 같은 실행·스탠드·롤의 판정을 경보 20행 전부터. 압하(reduction)는 경보 시점까지만
         trend = conn.execute(
             """SELECT j.judgment_id, j.row_num, j.stand, j.score, j.prob, j.decision
                FROM tcm.judgment j
@@ -431,6 +475,23 @@ def alarm_detail(alarm_id: int, user: dict = Depends(current_user)):
     return {'alarm': alarm_row(r), 'trend': trend, 'actions': acts}
 
 
+# ---------- 작업롤 현재 상태 (스탠드별 RUL) ----------
+@app.get('/api/rolls/current', tags=['작업롤'], summary='스탠드별 지금 장착된 작업롤과 남은 코일 수(RUL): 재생 위치의 마지막 코일 기준')
+def rolls_current(user: dict = Depends(current_user)):
+    """RUL은 경보가 아니라 롤의 상태다. 경보 목록(최근 N건·담당 분야)에서 읽으면 작업롤 경보가 없거나
+    목록 밖으로 밀린 스탠드는 비어 보이므로, 측정값(coil_stand)에서 바로 계산한다 (tcm.roll_status_asof, 미래 차단)"""
+    upto = replay.current()
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT stand, roll_id, roll_campaign, coils_since_install, mileage_km, km_per_coil, rul_coils
+               FROM tcm.roll_status_asof(%s::smallint, %s) ORDER BY stand""", (DATA_ID, upto)).fetchall()
+    items = [{'stand': r['stand'], 'roll_id': r['roll_id'], 'roll_campaign': r['roll_campaign'],
+              'coils_since_install': r['coils_since_install'], 'mileage_km': _f(r['mileage_km']),
+              'km_per_coil': _f(r['km_per_coil']), 'mileage_limit_km': MILEAGE_LIMIT, 'rul': r['rul_coils']}
+             for r in rows]
+    return {'row_num': upto, 'items': items}
+
+
 # ---------- 표면 카메라 ----------
 @app.get('/api/surface/coils', tags=['표면'], summary='표면 카메라 5대 판정: 재생 위치까지, 최신 코일부터 (원인 스탠드·스탠드별 AI 상자)')
 def surface_coils(limit: int = Query(20, ge=1, le=200), user: dict = Depends(current_user)):
@@ -439,6 +500,7 @@ def surface_coils(limit: int = Query(20, ge=1, le=200), user: dict = Depends(cur
         raise ApiError(403, 'forbidden', '담당 분야가 아닙니다 (표면)')
     upto = replay.current()
     with db() as conn:
+        # c = 재생 위치까지의 최신 코일 limit개, 그 코일들의 스탠드별 판정(카메라 5대)을 한 번에 가져온다
         rows = conn.execute(
             """WITH c AS (
                    SELECT DISTINCT j.coil_id, j.row_num FROM tcm.judgment j
@@ -451,6 +513,7 @@ def surface_coils(limit: int = Query(20, ge=1, le=200), user: dict = Depends(cur
                WHERE j.domain = 'surface'
                ORDER BY j.row_num DESC, j.stand""",
             {'d': DATA_ID, 'upto': upto, 'limit': limit}).fetchall()
+    # 행(코일×스탠드) → 코일별 묶음. 정렬이 최신 코일 순이라 items 순서도 최신순
     items, by_coil = [], {}
     for r in rows:
         f = r['features'] or {}
@@ -479,9 +542,7 @@ def judgment_detail(judgment_id: int, user: dict = Depends(current_user)):
                WHERE j.judgment_id = %s AND j.row_num <= %s""", (judgment_id, upto)).fetchone()
         if not j:
             raise ApiError(404, 'not_found', '판정이 없거나 아직 재생 위치에 도달하지 않았습니다')
-        allowed = domain_filter(user)
-        if allowed is not None and j['domain'] not in allowed:
-            raise ApiError(403, 'forbidden', '담당 분야가 아닌 판정입니다')
+        check_domain(user, j['domain'], '판정')
         others = conn.execute(
             """SELECT judgment_id, stand, score, prob, decision FROM tcm.judgment
                WHERE run_id = %s AND coil_id = %s ORDER BY stand NULLS FIRST""", (j['run_id'], j['coil_id'])).fetchall()
@@ -489,7 +550,7 @@ def judgment_detail(judgment_id: int, user: dict = Depends(current_user)):
             """SELECT stand, roll_id, roll_campaign, coils_since_install, work_roll_diam, work_roll_mileage,
                       reduction, tension_exit, roll_speed, force, torque, gap, motor_power
                FROM tcm.coil_stand WHERE coil_id = %s ORDER BY stand""", (j['coil_id'],)).fetchall()
-    run_id, coil_id = j.pop('run_id'), j.pop('coil_id')
+    j.pop('run_id'), j.pop('coil_id')          # 조회용 열은 응답에서 뺀다
     j['sim_time'] = sim_time(j['row_num'])
     return {'judgment': j, 'other_stands': others, 'raw': raw}
 
@@ -500,37 +561,24 @@ def judgment_detail(judgment_id: int, user: dict = Depends(current_user)):
 REPORT_MAX_ALARMS = 5000      # 한 번에 돌려주는 경보 상한 (그 이상은 truncated=true)
 REPORT_MAX_SCATTER = 1500     # 하중-토크 산점도에 쓰는 경보 수 상한 (최신순)
 
-REPORT_ALARM_SQL = """
-SELECT a.alarm_id, a.domain, a.group_key, a.stand, a.occurrence, a.status, a.created_at, a.updated_at,
-       f.judgment_id AS first_judgment_id, f.row_num AS first_row,
-       l.judgment_id AS latest_judgment_id, l.row_num AS latest_row, l.coil_id AS latest_coil_id,
-       l.score, l.prob, l.decision, l.roll_id, r.rule_version, r.model_name,
-       (r.params->>'threshold')::float AS threshold,
-       cs.roll_campaign, cs.coils_since_install, cs.work_roll_mileage
-FROM tcm.alarm a
-JOIN tcm.model_run m ON m.run_id = a.run_id AND m.is_active
-JOIN tcm.rule r ON r.rule_version = m.rule_version
-JOIN tcm.judgment f ON f.judgment_id = a.first_judgment_id
-JOIN LATERAL (
-    SELECT j.* FROM tcm.judgment j
-    WHERE j.judgment_id IN (a.first_judgment_id, a.latest_judgment_id) AND j.row_num <= %(upto)s
-    ORDER BY j.row_num DESC LIMIT 1) l ON true
-LEFT JOIN tcm.coil_stand cs ON cs.coil_id = l.coil_id AND cs.stand = l.stand
-WHERE NOT a.is_test AND a.deleted_at IS NULL AND a.data_id = %(data_id)s
+# 리포트 경보: 경보 목록과 같은 SELECT, 행 범위는 기간(lo~hi, hi ≤ 재생 위치)으로
+REPORT_FILTER_SQL = """
   AND f.row_num BETWEEN %(lo)s AND %(hi)s
-  AND (%(domains)s::text[] IS NULL OR a.domain = ANY(%(domains)s::text[]))
+  AND """ + DOMAIN_SCOPE_SQL.format(t='a') + """
   AND (%(domain)s::text IS NULL OR a.domain = %(domain)s::text)
   AND (%(stand)s::smallint IS NULL OR a.stand = %(stand)s::smallint)
-ORDER BY a.alarm_id DESC LIMIT %(limit)s
 """
+REPORT_ALARM_SQL = ALARM_BASE_SQL + REPORT_FILTER_SQL + 'ORDER BY a.alarm_id DESC LIMIT %(limit)s\n'
 
 # 분야 × 규칙 버전(모델)별 집계. 운영 중이 아닌 예전 모델의 경보까지 포함해 버전끼리 비교한다
+# 조치 테이블은 경보마다 LATERAL 한 번으로 훑어 첫 조치 시각·오판 여부·교체 요청 여부를 같이 구한다
+# (예전: EXISTS 2번 + LATERAL 1번 = 경보마다 tcm.action을 3번 조회)
 REPORT_AGG_SQL = """
 SELECT a.domain, r.rule_version, r.model_name, m.is_active,
        count(*) AS alarms,
        count(*) FILTER (WHERE a.status = 'done') AS closed,
-       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM tcm.action x WHERE x.alarm_id = a.alarm_id AND x.action_type = 'false_alarm')) AS false_alarm,
-       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM tcm.action x WHERE x.alarm_id = a.alarm_id AND x.action_type = 'replace_request')) AS replaced,
+       count(*) FILTER (WHERE fa.has_false_alarm) AS false_alarm,
+       count(*) FILTER (WHERE fa.has_replace) AS replaced,
        percentile_cont(0.5) WITHIN GROUP (ORDER BY fa.ack_min) AS ack_med,
        avg(l.score) AS score_avg
 FROM tcm.alarm a
@@ -542,25 +590,26 @@ JOIN LATERAL (
     WHERE j.judgment_id IN (a.first_judgment_id, a.latest_judgment_id) AND j.row_num <= %(upto)s
     ORDER BY j.row_num DESC LIMIT 1) l ON true
 LEFT JOIN LATERAL (
-    SELECT extract(epoch FROM min(x.created_at) - a.created_at) / 60.0 AS ack_min
+    SELECT extract(epoch FROM min(x.created_at) - a.created_at) / 60.0 AS ack_min,
+           coalesce(bool_or(x.action_type = 'false_alarm'), false) AS has_false_alarm,
+           coalesce(bool_or(x.action_type = 'replace_request'), false) AS has_replace
     FROM tcm.action x WHERE x.alarm_id = a.alarm_id) fa ON true
 WHERE NOT a.is_test AND a.deleted_at IS NULL AND a.data_id = %(data_id)s
-  AND f.row_num BETWEEN %(lo)s AND %(hi)s
-  AND (%(domains)s::text[] IS NULL OR a.domain = ANY(%(domains)s::text[]))
-  AND (%(domain)s::text IS NULL OR a.domain = %(domain)s::text)
-  AND (%(stand)s::smallint IS NULL OR a.stand = %(stand)s::smallint)
+""" + REPORT_FILTER_SQL + """
 GROUP BY a.domain, r.rule_version, r.model_name, m.is_active
 ORDER BY a.domain, m.is_active DESC, r.rule_version
 """
 
 
 def _minutes(a, b) -> Optional[float]:
+    """두 시각 사이 분(소수 둘째 자리). 값이 없거나 순서가 거꾸로면 None"""
     if a is None or b is None or b < a:
         return None
     return round((b - a).total_seconds() / 60.0, 2)
 
 
 def _f(v) -> Optional[float]:
+    """DB Decimal 등 → float (JSON에서 숫자로 나오게)"""
     return None if v is None else float(v)
 
 
@@ -572,6 +621,8 @@ def report_summary(domain: Optional[Literal['all', 'workroll', 'bearing', 'elect
                    to_row: Optional[int] = Query(None, ge=0, le=LAST_ROW, description='비우면 현재 재생 위치 (재생 위치를 넘으면 잘림)'),
                    compare: bool = Query(True, description='같은 길이의 직전 기간 집계도 함께'),
                    user: dict = Depends(current_user)):
+    # 처리 순서: ① 기간 경보 ② 그 경보들의 조치 ③ 산점도용 하중·토크 ④ 롤 사용량 ⑤ 모델 버전별 집계
+    #           ⑥ 직전 같은 길이 기간 집계 → 파이썬에서 경보별 리포트 값·롤 카드로 조립
     domain = None if domain == 'all' else domain
     upto = replay.current()
     lo = REPLAY_START if from_row is None else from_row
@@ -618,6 +669,7 @@ def report_summary(domain: Optional[Literal['all', 'workroll', 'bearing', 'elect
                 d['false_alarm'] += p['false_alarm']; d['replaced'] += p['replaced']
             previous = {'from_row': p_lo, 'to_row': p_hi, 'coils': span, 'from_sim': sim_time(p_lo), 'to_sim': sim_time(p_hi), 'by_domain': by}
 
+    # 경보별 조치 묶음 → 확인까지 걸린 시간, 종결 시간, 오판 사유 등 경보 1건의 리포트 값
     acts_by = {}
     for x in acts:
         acts_by.setdefault(x['alarm_id'], []).append(x)
@@ -641,6 +693,7 @@ def report_summary(domain: Optional[Literal['all', 'workroll', 'bearing', 'elect
         }
         alarms_out.append(a)
 
+    # 산점도: 코일의 스탠드별 측정점마다 그 코일에서 난 경보를 붙인다 (경보 스탠드와 같으면 focus)
     alarm_by_coil = {}
     for r in sc_alarms:
         alarm_by_coil.setdefault(r['latest_coil_id'], []).append(r)
@@ -652,9 +705,14 @@ def report_summary(domain: Optional[Literal['all', 'workroll', 'bearing', 'elect
                             'force': _f(p['force']), 'torque': _f(p['torque']),
                             'focus': r['stand'] is None or r['stand'] == p['stand']})
 
+    # 롤 카드: 롤별 경보를 먼저 묶어 둔다 (예전: 롤마다 경보 전체를 다시 훑음 = 롤 수 × 경보 수)
+    alarms_by_roll = {}
+    for r in rows:
+        if r['roll_id'] is not None:
+            alarms_by_roll.setdefault(r['roll_id'], []).append(r)
     rolls = []
     for ro in roll_rows:
-        mine = [r for r in rows if r['roll_id'] == ro['roll_id']]
+        mine = alarms_by_roll.get(ro['roll_id'], [])
         reqs = [x for r in mine for x in acts_by.get(r['alarm_id'], []) if x['action_type'] == 'replace_request']
         approved = [x for x in reqs if x['approval_result'] == 'approved']
         leads = [m for m in (_minutes(x['created_at'], x['decided_at']) for x in reqs) if m is not None]
@@ -719,7 +777,7 @@ def approvals_pending(user: dict = Depends(current_user)):
                FROM tcm.action a JOIN tcm.alarm al USING (alarm_id) JOIN tcm.app_user u USING (user_id)
                LEFT JOIN tcm.approval p USING (action_id)
                WHERE a.action_type = 'replace_request' AND p.action_id IS NULL
-                 AND (%(domains)s::text[] IS NULL OR al.domain = ANY(%(domains)s::text[]))
+                 AND """ + DOMAIN_SCOPE_SQL.format(t='al') + """
                ORDER BY a.created_at""", {'domains': domain_filter(user)}).fetchall()
     return {'items': rows}
 
@@ -737,22 +795,20 @@ def post_approval(action_id: int, body: ApprovalIn, user: dict = Depends(current
     try:
         with db() as conn:
             act = conn.execute(
-                """SELECT a.action_type, al.domain, p.action_id IS NOT NULL AS decided
+                """SELECT a.action_type, a.alarm_id, al.domain, p.action_id IS NOT NULL AS decided
                    FROM tcm.action a JOIN tcm.alarm al USING (alarm_id)
                    LEFT JOIN tcm.approval p USING (action_id) WHERE a.action_id = %s""", (action_id,)).fetchone()
             if not act or act['action_type'] != 'replace_request':
                 raise ApiError(404, 'not_found', '교체 요청을 찾을 수 없습니다')
-            allowed = domain_filter(user)
-            if allowed is not None and act['domain'] not in allowed:
-                raise ApiError(403, 'forbidden', '담당 분야가 아닌 교체 요청입니다')
+            check_domain(user, act['domain'], '교체 요청')
             if act['decided']:
                 raise ApiError(409, 'duplicate', '이미 승인·반려된 교체 요청입니다')
             row = conn.execute(
                 """INSERT INTO tcm.approval (action_id, approver_id, result, reason)
                    VALUES (%s, %s, %s, %s) RETURNING approval_id, decided_at""",
                 (action_id, user['user_id'], body.result, body.reason)).fetchone()
-            st = conn.execute('SELECT al.alarm_id, al.status FROM tcm.action a JOIN tcm.alarm al USING (alarm_id) '
-                              'WHERE a.action_id = %s', (action_id,)).fetchone()
+            # 승인 트리거가 바꾼 경보 상태를 다시 읽어 화면에 돌려준다
+            st = conn.execute('SELECT alarm_id, status FROM tcm.alarm WHERE alarm_id = %s', (act['alarm_id'],)).fetchone()
     except psycopg.Error as e:
         raise db_error(e)
     return {'approval_id': row['approval_id'], 'alarm_id': st['alarm_id'], 'alarm_status': st['status'], 'decided_at': row['decided_at']}
@@ -779,9 +835,7 @@ def judgment_methods(judgment_id: int, user: dict = Depends(current_user)):
                             (judgment_id, upto)).fetchone()
         if not base:
             raise ApiError(404, 'not_found', '판정이 없거나 아직 재생 위치에 도달하지 않았습니다')
-        allowed = domain_filter(user)
-        if allowed is not None and base['domain'] not in allowed:
-            raise ApiError(403, 'forbidden', '담당 분야가 아닌 판정입니다')
+        check_domain(user, base['domain'], '판정')
         # 비교용 실행은 is_active=false로 적재한다 (분야마다 활성 실행은 1개라 경보·화면에는 영향 없음)
         rows = conn.execute(
             """SELECT j.judgment_id, j.decision, j.score, j.prob, r.method, r.rule_version, r.model_name,
@@ -816,7 +870,7 @@ def approvals_history(limit: int = Query(100, ge=1, le=500),
                JOIN tcm.app_user ru ON ru.user_id = a.user_id
                JOIN tcm.app_user pu ON pu.user_id = p.approver_id
                WHERE NOT al.is_test
-                 AND (%(domains)s::text[] IS NULL OR al.domain = ANY(%(domains)s::text[]))
+                 AND """ + DOMAIN_SCOPE_SQL.format(t='al') + """
                  AND (%(before)s::bigint IS NULL OR p.approval_id < %(before)s::bigint)
                ORDER BY p.approval_id DESC LIMIT %(limit)s""",
             {'domains': domain_filter(user), 'before': before, 'limit': limit}).fetchall()
@@ -828,9 +882,8 @@ ROLES = ('operator', 'engineer', 'lead', 'manager', 'admin', 'viewer')
 SCOPES = ('all', 'workroll', 'bearing', 'electrical', 'reduction')
 USERNAME_RE = re.compile(r'^[A-Za-z0-9_.-]{3,32}$')
 
-USER_SQL = """
-SELECT u.user_id, u.username, u.role, u.is_active AS active, u.must_change_password, u.created_at,
-       coalesce(array_agg(s.domain ORDER BY s.domain) FILTER (WHERE s.domain IS NOT NULL), '{}') AS domains
+USER_SQL = f"""
+SELECT u.user_id, u.username, u.role, u.is_active AS active, u.must_change_password, u.created_at, {USER_DOMAINS_SQL}
 FROM tcm.app_user u LEFT JOIN tcm.user_scope s USING (user_id)
 """
 
@@ -840,6 +893,7 @@ def user_out(r: dict) -> dict:
 
 
 def clean_domains(domains: list) -> list:
+    """담당 분야 입력 검사: 중복 제거(순서 유지), 없는 분야는 400, 'all'이 있으면 ['all']만"""
     picked = list(dict.fromkeys(domains))
     if not picked:
         raise ApiError(400, 'invalid_input', '담당 분야를 하나 이상 고르세요 (전 분야는 all)')
@@ -850,11 +904,24 @@ def clean_domains(domains: list) -> list:
 
 
 def temp_password(n: int = 10) -> str:
+    """임시 비밀번호: 영문과 숫자가 둘 다 들어갈 때까지 다시 뽑는다 (secrets = 암호학적 난수)"""
     alphabet = string.ascii_letters + string.digits          # 영문·숫자만 (.env 규칙과 같게)
     while True:
         pw = ''.join(secrets.choice(alphabet) for _ in range(n))
         if any(c.isdigit() for c in pw) and any(c.isalpha() for c in pw):
             return pw
+
+
+def save_scopes(conn, user_id: int, domains: list) -> None:
+    """계정의 담당 분야를 domains로 통째로 바꾼다 (지우고 한 번의 INSERT로 다시 넣음)"""
+    conn.execute('DELETE FROM tcm.user_scope WHERE user_id = %s', (user_id,))
+    conn.execute('INSERT INTO tcm.user_scope (user_id, domain) SELECT %s, unnest(%s::text[])', (user_id, domains))
+
+
+def set_password(conn, user_id: int, password: str, must_change: bool) -> dict:
+    """비밀번호를 bcrypt(cost 12) 해시로 바꾸고 새 해시를 돌려준다 (내 계정이면 세션 표식 갱신에 씀)"""
+    return conn.execute("""UPDATE tcm.app_user SET password_hash = crypt(%s, gen_salt('bf', 12)), must_change_password = %s
+                           WHERE user_id = %s RETURNING password_hash""", (password, must_change, user_id)).fetchone()
 
 
 def get_user(conn, user_id: int) -> dict:
@@ -898,8 +965,7 @@ def users_create(body: UserIn, user: dict = Depends(current_user)):
                 """INSERT INTO tcm.app_user (username, password_hash, role, must_change_password)
                    VALUES (%s, crypt(%s, gen_salt('bf', 12)), %s, true) RETURNING user_id""",
                 (body.username, body.password, body.role)).fetchone()['user_id']
-            for d in domains:
-                conn.execute('INSERT INTO tcm.user_scope (user_id, domain) VALUES (%s, %s)', (uid, d))
+            save_scopes(conn, uid, domains)
             return user_out(get_user(conn, uid))
     except psycopg.errors.UniqueViolation:
         raise ApiError(409, 'duplicate', '이미 있는 아이디입니다')
@@ -926,9 +992,7 @@ def users_update(user_id: int, body: UserPatch, user: dict = Depends(current_use
                     """UPDATE tcm.app_user SET role = coalesce(%s, role), is_active = coalesce(%s, is_active)
                        WHERE user_id = %s""", (body.role, body.active, user_id))
             if domains is not None:
-                conn.execute('DELETE FROM tcm.user_scope WHERE user_id = %s', (user_id,))
-                for d in domains:
-                    conn.execute('INSERT INTO tcm.user_scope (user_id, domain) VALUES (%s, %s)', (user_id, d))
+                save_scopes(conn, user_id, domains)
             return user_out(get_user(conn, user_id))
     except psycopg.errors.UniqueViolation:
         raise ApiError(409, 'duplicate', '이미 있는 아이디입니다')
@@ -950,9 +1014,8 @@ def users_set_password(user_id: int, body: UserPasswordIn, request: Request, use
     with db() as conn:
         require_permission(conn, user, 'user.manage')
         target = get_user(conn, user_id)
-        h = conn.execute("""UPDATE tcm.app_user SET password_hash = crypt(%s, gen_salt('bf', 12)), must_change_password = %s
-                            WHERE user_id = %s RETURNING password_hash""", (pw, body.must_change, user_id)).fetchone()
-    if user_id == user['user_id']:
+        h = set_password(conn, user_id, pw, body.must_change)
+    if user_id == user['user_id']:          # 내 비밀번호를 바꿨으면 내 로그인은 유지
         request.session['pwv'] = pw_version(h['password_hash'])
     return {'user_id': user_id, 'username': target['username'], 'must_change_password': body.must_change}
 
@@ -964,9 +1027,8 @@ def users_reset_password(user_id: int, request: Request, user: dict = Depends(cu
     with db() as conn:
         require_permission(conn, user, 'user.manage')
         target = get_user(conn, user_id)
-        h = conn.execute("""UPDATE tcm.app_user SET password_hash = crypt(%s, gen_salt('bf', 12)), must_change_password = true
-                            WHERE user_id = %s RETURNING password_hash""", (pw, user_id)).fetchone()
-    if user_id == user['user_id']:
+        h = set_password(conn, user_id, pw, True)
+    if user_id == user['user_id']:          # 내 비밀번호를 바꿨으면 내 로그인은 유지
         request.session['pwv'] = pw_version(h['password_hash'])
     return {'user_id': user_id, 'username': target['username'], 'temp_password': pw}
 
@@ -1000,6 +1062,7 @@ METRIC_KEYS = ('recall', 'false_alarm_per_1000_normal', 'FN', 'FP', 'hold', 'TP'
 
 
 def _metrics(m: Optional[dict]) -> dict:
+    """화면에 보여 줄 평가 지표만 골라낸다"""
     m = m or {}
     return {k: m[k] for k in METRIC_KEYS if k in m}
 
@@ -1074,6 +1137,7 @@ def group_versions(rows: list, judge_mode: str) -> dict:
 
 
 def _switch_result(rows: list, action: str, tag: Optional[str]) -> dict:
+    """모델 승인·되돌리기 응답. 운영 실행이 바뀌었으니 경보를 새 실행 기준으로 다시 만든다"""
     replay.reset_feed()
     return {'action': action, 'tag': tag or (rows[0]['rule_version'].rsplit('-', 1)[-1] if rows else None),
             'judge_mode': JUDGE_MODE,

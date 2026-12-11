@@ -210,6 +210,25 @@ def test_workroll_alarm_has_rul(login, goto):
     assert a['roll']['rul'] == 227
 
 
+def test_rolls_current_has_rul_for_every_stand(login, goto):
+    """경보가 없는 스탠드·작업롤 담당이 아닌 계정도 스탠드별 RUL을 본다.
+    경보의 RUL은 그 경보 판정 시점(행 103) 값이지만, 이건 재생 위치(행 110) 값:
+    장착 후 21코일, 10 km, 코일당 0.5 km → (120 - 10) / 0.5 = 220"""
+    goto(110)
+    r = login('bearing01').get('/api/rolls/current')
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body['row_num'] == 110
+    assert [x['stand'] for x in body['items']] == [1, 2, 3, 4, 5]
+    s3 = body['items'][2]
+    assert s3['coils_since_install'] == 21 and s3['rul'] == 220
+
+
+def test_rolls_current_needs_login(app_module, world):
+    from fastapi.testclient import TestClient
+    assert TestClient(app_module.app).get('/api/rolls/current').status_code == 401
+
+
 # ---------- 판정 방법 비교 ----------
 def test_judgment_methods_lists_same_coil_and_stand(login, goto):
     goto(110)
