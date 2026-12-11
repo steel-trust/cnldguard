@@ -1294,7 +1294,8 @@ export default function MvpDashboard() {
   const [theme,setTheme]=useState(()=>{try{return localStorage.getItem('coldguard-theme')||'dark';}catch{return 'dark';}});
   const [user,setUser]=useState(null);
   const [authChecking,setAuthChecking]=useState(true);
-  const readTabFromHash=()=>{const candidate=window.location.hash.replace(/^#st\//,'');return ALLOWED_TABS.has(candidate)?candidate:'overview';};
+  const readTabFromHash=()=>{const candidate=window.location.hash.replace(/^#st\//,'').split('?')[0];// 분석 리포트 공유 링크는 #st/reports?d=..처럼 조건이 붙는다
+    return ALLOWED_TABS.has(candidate)?candidate:'overview';};
   const [tab,setTabState]=useState(readTabFromHash);
   const [lastApiSuccess,setLastApiSuccess]=useState(null);
   const [lastApiError,setLastApiError]=useState('');
@@ -1379,7 +1380,7 @@ export default function MvpDashboard() {
     window.addEventListener('popstate',syncFromHistory);
     window.addEventListener('hashchange',syncFromHistory);
     const normalized=readTabFromHash();
-    if(window.location.hash!==`#st/${normalized}`){
+    if(window.location.hash.split('?')[0]!==`#st/${normalized}`){
       window.history.replaceState({steeltrustTab:normalized},'',`#st/${normalized}`);
     }
     return()=>{
