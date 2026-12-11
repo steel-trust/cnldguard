@@ -19,9 +19,11 @@ const CAM_HLS_DEFAULT = '/cam/index.m3u8';
 // (cam/surface/make_cr7_inspection_video.py 로 생성 → web/public/media/)
 // 스탠드마다 출측 표면검사 카메라 1대: CAM-01(S1) ~ CAM-05(S5). 파일은 web/public/media/cam0N_surface.mp4·_events.json
 // 어떤 스탠드 영상이 없으면 CAM-01 영상을 offset 초만큼 어긋나게 틀어 대신 보여 준다
+// 영상은 브라우저가 7일 캐시한다(nginx /media/). 영상을 바꾸면 이 값을 올려야 새 파일을 받는다
+const SIM_MEDIA_VER = '20261211';
 const SIM_CAMS = [1, 2, 3, 4, 5].map(n => ({
   stand: `S${n}`, id: `CAM-0${n}`,
-  url: `/media/cam0${n}_surface.mp4`, events: `/media/cam0${n}_surface_events.json`,
+  url: `/media/cam0${n}_surface.mp4?v=${SIM_MEDIA_VER}`, events: `/media/cam0${n}_surface_events.json`,
   offset: (n - 1) * 11.7,
 }));
 const simCamOf = stand => SIM_CAMS.find(c => c.stand === stand) || SIM_CAMS[0];
@@ -596,6 +598,8 @@ function useSimCamVideo(cam, running, reloadTick, syncT=null, startAt=0) {
   const [time, setTime] = useState(0);
   const [error, setError] = useState('');
   const src = fallback ? SIM_CAMS[0] : cam;
+  const syncRef = useRef(syncT);
+  syncRef.current = syncT;
 
   useEffect(()=>{ setFallback(false); },[cam.url]);
 
@@ -621,9 +625,12 @@ function useSimCamVideo(cam, running, reloadTick, syncT=null, startAt=0) {
     // 정지 상태로 열면 첫 프레임이 안 그려져 검은 화면이 되므로 살짝 넘긴다. 대신 트는 영상은 카메라마다 다른 위치부터
     const onLoaded = () => {
       const d = videoEl.duration;
+      // DB 모드: 처음부터 판정기 시각으로 바로 간다 (0초부터 받다가 다시 옮기면 처음 화면이 늦게 뜬다)
+      // 그 밖에는 확대 보기로 열 때 칸이 보던 위치(startAt)부터
       const from = startAtRef.current;
       startAtRef.current = 0;
-      if (from > 0 && Number.isFinite(d) && d > 0) videoEl.currentTime = from % d;
+      if (!fallback && syncRef.current != null && Number.isFinite(d) && d > 0) videoEl.currentTime = syncRef.current % d;
+      else if (from > 0 && Number.isFinite(d) && d > 0) videoEl.currentTime = from % d;
       else if (offset && Number.isFinite(d) && d > 0) videoEl.currentTime = offset % d;
       else if (videoEl.currentTime === 0) videoEl.currentTime = 0.05;
     };
@@ -690,7 +697,7 @@ function SimCamTile({cam, running, reloadTick, selected, onSelect, onReport, siz
       onClick:select, onKeyDown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select();}}}:{})}
   >
     <div className="mvp-camera-viewport">
-      <video ref={videoRef} muted playsInline loop preload="auto" poster={LOGO_FULL}/>
+      <video ref={videoRef} muted playsInline loop preload="metadata" poster={LOGO_FULL}/>
       {dbBoxes.map((b,i)=><span key={i} className="cg-surf-box" aria-hidden="true"
         style={{left:`${(b.x1/vw)*100}%`, width:`${Math.max((b.x2-b.x1)/vw*100, 1)}%`}}/>)}
       <div className="mvp-camera-hud">
@@ -704,7 +711,7 @@ function SimCamTile({cam, running, reloadTick, selected, onSelect, onReport, siz
       {error&&<div className="mvp-camera-overlay">
         <Camera size={22}/>
         <b>{error}</b>
-        {size==='main'&&<small>web/public/media/{cam.url.split('/').pop()} 가 있는지 확인하세요.</small>}
+        {size==='main'&&<small>web/public/media/{cam.url.split('?')[0].split('/').pop()} 가 있는지 확인하세요.</small>}
       </div>}
     </div>
     {size==='tile'&&<div className="cg-camwall-foot">
@@ -712,7 +719,7 @@ function SimCamTile({cam, running, reloadTick, selected, onSelect, onReport, siz
       <span>{db
         ? (at?.st?`코일 #${at.coil.row_num} · ${at.origin?'원인':DECISION_LABEL[at.st.decision]||at.st.decision}`:`코일 #${at?.coil?.row_num??'—'} · 검사 안 함`)
         : last?`${last.cls_ko} · ${fmtClock(last.t)}`:'결함 없음'}</span>
-      {fallback&&<em title={`${cam.url.split('/').pop()} 이 없어 CAM-01 영상을 대신 보여 줍니다`}>대체 영상</em>}
+      {fallback&&<em title={`${cam.url.split('?')[0].split('/').pop()} 이 없어 CAM-01 영상을 대신 보여 줍니다`}>대체 영상</em>}
     </div>}
   </div>;
 }
@@ -1714,9 +1721,11 @@ export default function MvpDashboard() {
     const id=`S${i+1}`;
     const related=alarms.filter(a=>Number(a.stand)===i+1);
     const latest=related[0];
+    // RUL·작업롤은 작업롤 경보에만 있다. 가장 최근 경보가 베어링·전기·표면이면 RUL이 사라지지 않게, 롤 정보가 있는 가장 최근 경보에서 읽는다
+    const withRoll=related.find(a=>a?.roll?.roll_id!=null||rulOf(a)!=null);
     const activeCount=related.filter(a=>a.status!=='done').length;
-    return {id,roll:latest?.roll?.roll_id||null,status:activeCount?'warning':'pending',
-      speed:null,prob:latest?.summary?.prob??null,rul:rulOf(latest),test_active:false,
+    return {id,roll:withRoll?.roll?.roll_id||null,status:activeCount?'warning':'pending',
+      speed:null,prob:latest?.summary?.prob??null,rul:rulOf(withRoll),test_active:false,
       alarmCount:related.length,activeAlarmCount:activeCount,latestAlarm:latest||null};
   });
   const selectedStandSummary=standSummaries.find(x=>x.id===selectedStand)||standSummaries[0];
