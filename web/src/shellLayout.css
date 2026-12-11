@@ -626,6 +626,7 @@ html:has(.mvp-shell) { scrollbar-width: thin; scrollbar-color: #7cc4ff33 transpa
 .mvp-shell .mvp-notif-head button.mvp-notif-muteall:disabled { opacity: .45; cursor: default; }
 @media (hover: hover) { .mvp-shell .mvp-notif-head button.mvp-notif-muteall:not(:disabled):hover { background: #ff7b7b26; border-color: #ff8a8a; } }
 
+<<<<<<< HEAD
 /* ---------- 11. 카메라 확대 보기 (5화면 중 하나를 누르면) ---------- */
 .mvp-shell .cg-camwall-zoom {
   position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
@@ -665,3 +666,10 @@ html:has(.mvp-shell) { scrollbar-width: thin; scrollbar-color: #7cc4ff33 transpa
   .mvp-shell .cg-camzoom-body { grid-template-columns: minmax(0, 1fr); }
   .mvp-shell .cg-camzoom .cg-cam-meta { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); --cg-cam-rows: 3; }
 }
+=======
+/* 표면 판정기(DB) 모드: AI 상자(세로 긁힘 띠)와 원인 스탠드 */
+.mvp-shell .cg-camwall-tile .mvp-camera-viewport { position: relative; }
+.mvp-shell .cg-surf-box { position: absolute; top: 0; bottom: 0; border: 3px solid #ffd600; background: #ffd60022; pointer-events: none; }
+.mvp-shell .cg-camwall-tile.origin { border-color: #ff4d4f; box-shadow: 0 0 0 2px #ff4d4f inset; }
+.mvp-shell .cg-surf-origin { background: #ff4d4f; color: #fff; border-radius: 6px; padding: 1px 7px; font-weight: 700; }
+>>>>>>> origin/main

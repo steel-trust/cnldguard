@@ -371,7 +371,7 @@ def alarm_row(r: dict) -> dict:
 
 @app.get('/api/alarms', tags=['경보'], summary='API-02 경보 목록 (재생 위치까지, 내 담당 분야만, 최신순)')
 def alarms(status: Optional[Literal['all', 'open', 'acknowledged', 'in_progress', 'done']] = Query(None, description='all 또는 비우면 전체'),
-           domain: Optional[Literal['all', 'workroll', 'bearing', 'electrical', 'reduction']] = Query(None, description='all 또는 비우면 내 담당 분야 전체'),
+           domain: Optional[Literal['all', 'workroll', 'bearing', 'electrical', 'reduction', 'surface']] = Query(None, description='all 또는 비우면 내 담당 분야 전체'),
            limit: int = Query(50, ge=1, le=500), before: Optional[int] = Query(None, description='다음 페이지: 직전 응답의 next_before'),
            user: dict = Depends(current_user)):
     status = None if status == 'all' else status
@@ -429,6 +429,39 @@ def alarm_detail(alarm_id: int, user: dict = Depends(current_user)):
     for t in trend:
         t['sim_time'] = sim_time(t['row_num'])
     return {'alarm': alarm_row(r), 'trend': trend, 'actions': acts}
+
+
+# ---------- 표면 카메라 ----------
+@app.get('/api/surface/coils', tags=['표면'], summary='표면 카메라 5대 판정: 재생 위치까지, 최신 코일부터 (원인 스탠드·스탠드별 AI 상자)')
+def surface_coils(limit: int = Query(20, ge=1, le=200), user: dict = Depends(current_user)):
+    allowed = domain_filter(user)
+    if allowed is not None and 'surface' not in allowed:
+        raise ApiError(403, 'forbidden', '담당 분야가 아닙니다 (표면)')
+    upto = replay.current()
+    with db() as conn:
+        rows = conn.execute(
+            """WITH c AS (
+                   SELECT DISTINCT j.coil_id, j.row_num FROM tcm.judgment j
+                   JOIN tcm.model_run m ON m.run_id = j.run_id AND m.is_active
+                   WHERE j.domain = 'surface' AND j.data_id = %(d)s AND j.row_num <= %(upto)s
+                   ORDER BY j.row_num DESC LIMIT %(limit)s)
+               SELECT j.judgment_id, j.coil_id, j.row_num, j.stand, j.score, j.decision, j.features
+               FROM tcm.judgment j JOIN c USING (coil_id)
+               JOIN tcm.model_run m ON m.run_id = j.run_id AND m.is_active
+               WHERE j.domain = 'surface'
+               ORDER BY j.row_num DESC, j.stand""",
+            {'d': DATA_ID, 'upto': upto, 'limit': limit}).fetchall()
+    items, by_coil = [], {}
+    for r in rows:
+        f = r['features'] or {}
+        c = by_coil.get(r['coil_id'])
+        if c is None:
+            c = by_coil[r['coil_id']] = {'row_num': r['row_num'], 'sim_time': sim_time(r['row_num']),
+                                         't': f.get('t'), 'origin_stands': f.get('origin_stands', []), 'stands': []}
+            items.append(c)
+        c['stands'].append({'stand': r['stand'], 'judgment_id': r['judgment_id'], 'decision': r['decision'],
+                            'score': r['score'], 'boxes': f.get('boxes', [])})
+    return {'row_num': upto, 'items': items}
 
 
 # ---------- 판정 ----------

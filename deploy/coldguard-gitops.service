@@ -1,0 +1,13 @@
+# pull 방식 자동 배포: scripts/gitops_pull.sh 를 한 번 실행 (타이머가 3분마다 부름)
+# 설치: bash scripts/install_gitops.sh   ·  로그: journalctl -u coldguard-gitops -n 50
+[Unit]
+Description=ColdGuard GitOps pull (main 확인 후 적용)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=__APP_DIR__
+Environment=APP_DIR=__APP_DIR__
+ExecStart=/usr/bin/bash __APP_DIR__/scripts/gitops_pull.sh

@@ -11,9 +11,9 @@ name: deploy
 # 지키는 것
 #   - 서버의 .env 와 DB 볼륨은 건드리지 않는다 (down -v 금지)
 #   - 테스트는 PR 단계(ci.yml)에서 통과한 것만 main에 들어온다 (main 보호 규칙)
+# 12/10부터 자동 배포는 서버가 스스로 한다 (pull 방식: scripts/gitops_pull.sh + systemd 타이머)
+# 이 워크플로는 급할 때 손으로 누르는 예비용으로만 남긴다 (Actions → deploy → Run workflow)
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
