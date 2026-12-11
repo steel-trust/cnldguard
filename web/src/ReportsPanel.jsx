@@ -424,8 +424,10 @@ const StandBarChart = React.forwardRef(function StandBarChart({rows, labels}, re
 });
 
 /* ---------------- 화면 ---------------- */
-function DlButton({icon: Icon = Download, children, ...props}) {
-  return <button type="button" className="mvp-report-dl" {...props}><Icon size={15} aria-hidden="true"/>{children}</button>;
+// count를 주면 이름 옆에 건수 배지를 붙인다 ("경보 목록 CSV (6)" 대신 [경보 목록 CSV  6])
+function DlButton({icon: Icon = Download, count, children, ...props}) {
+  return <button type="button" className="mvp-report-dl" {...props}><Icon size={15} aria-hidden="true"/>{children}
+    {count != null && <span className="mvp-report-count" aria-label={`${count.toLocaleString('ko-KR')}건`}>{count.toLocaleString('ko-KR')}</span>}</button>;
 }
 
 // domain·stand를 props로 받으면 화면 전체가 같이 쓰는 분야·스탠드 필터와 연동된다 (없으면 이 패널 혼자 관리)
@@ -796,8 +798,8 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
         <article className="mvp-report-card wide">
           <header><div><small>02 · ALARM LOG</small><h3>경보·조치 이력 보고서</h3></div>
             <div className="mvp-report-dls">
-              <DlButton icon={FileSpreadsheet} onClick={() => downloadCsv(`coldguard_alarms_${fileTag}.csv`, alarmColumns, rows)}>경보 목록 CSV ({rows.length})</DlButton>
-              <DlButton icon={FileSpreadsheet} onClick={() => downloadCsv(`coldguard_actions_${fileTag}.csv`, actionColumns, actionRows)}>조치 이력 CSV ({actionRows.length})</DlButton>
+              <DlButton count={rows.length} icon={FileSpreadsheet} onClick={() => downloadCsv(`coldguard_alarms_${fileTag}.csv`, alarmColumns, rows)}>경보 목록 CSV</DlButton>
+              <DlButton count={actionRows.length} icon={FileSpreadsheet} onClick={() => downloadCsv(`coldguard_actions_${fileTag}.csv`, actionColumns, actionRows)}>조치 이력 CSV</DlButton>
             </div>
           </header>
           <p className="mvp-muted">경보마다 첫 조치까지·종결까지 걸린 시간, 마지막 조치, 오판·교체 요청 여부를 한 줄로 정리합니다. 조치 이력에는 교체 요청의 승인 결과·승인자도 들어갑니다.</p>
@@ -853,7 +855,7 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
         <article className="mvp-report-card wide">
           <header><div><small>05 · FALSE ALARM</small><h3>오판 사유 분석</h3></div>
             <div className="mvp-report-dls">
-              <DlButton icon={FileSpreadsheet} disabled={!falseAlarm.cases.length} onClick={() => downloadCsv(`coldguard_false_alarms_${fileTag}.csv`, falseColumns, falseAlarm.cases)}>오판 사례 CSV ({falseAlarm.cases.length})</DlButton>
+              <DlButton count={falseAlarm.cases.length} icon={FileSpreadsheet} disabled={!falseAlarm.cases.length} onClick={() => downloadCsv(`coldguard_false_alarms_${fileTag}.csv`, falseColumns, falseAlarm.cases)}>오판 사례 CSV</DlButton>
             </div>
           </header>
           <p className="mvp-muted">'정상·오판'으로 처리된 경보의 사유를 모아, 어느 분야·스탠드에서 헛경보가 많은지 보여줍니다. 규칙·임계값을 고칠 때 근거로 씁니다.</p>
@@ -870,7 +872,7 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
         <article className="mvp-report-card wide">
           <header><div><small>06 · MODEL</small><h3>모델(규칙 버전)별 비교</h3></div>
             <div className="mvp-report-dls">
-              <DlButton icon={FileSpreadsheet} disabled={!models.length} onClick={() => downloadCsv(`coldguard_models_${fileTag}.csv`, modelColumns, models)}>모델 비교 CSV ({models.length})</DlButton>
+              <DlButton count={models.length} icon={FileSpreadsheet} disabled={!models.length} onClick={() => downloadCsv(`coldguard_models_${fileTag}.csv`, modelColumns, models)}>모델 비교 CSV</DlButton>
             </div>
           </header>
           <p className="mvp-muted">같은 기간에 버전마다 경보가 얼마나 나왔고, 그중 오판이 얼마였는지 비교합니다. 새 모델을 운영에 올릴지(승격) 판단할 때 근거로 씁니다.</p>
@@ -884,7 +886,7 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
         <article className="mvp-report-card wide">
           <header><div><small>07 · ROLL LIFE</small><h3>롤 수명 · 교체 리포트</h3></div>
             <div className="mvp-report-dls">
-              <DlButton icon={FileSpreadsheet} disabled={!rolls.length} onClick={() => downloadCsv(`coldguard_rolls_${fileTag}.csv`, rollColumns, rolls)}>롤 수명 CSV ({rolls.length})</DlButton>
+              <DlButton count={rolls.length} icon={FileSpreadsheet} disabled={!rolls.length} onClick={() => downloadCsv(`coldguard_rolls_${fileTag}.csv`, rollColumns, rolls)}>롤 수명 CSV</DlButton>
             </div>
           </header>
           <p className="mvp-muted">경보가 난 작업롤마다 장착 후 사용량(코일·마일리지), 남은 코일(RUL), 첫 경보 시점, 교체 요청→승인까지 걸린 시간을 정리합니다. 남은 코일 {RUL_WARN}개 이하는 빨간색입니다.</p>

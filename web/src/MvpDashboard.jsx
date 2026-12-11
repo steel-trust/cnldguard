@@ -1768,10 +1768,10 @@ export default function MvpDashboard() {
           value={filterDomain}
           onChange={e=>setFilterDomain(e.target.value)}
         >
-          <option value="all">전체 분야 ({alarms.filter(a=>a.status!=='done').length})</option>
+          <option value="all">전체 분야 · 미처리 {alarms.filter(a=>a.status!=='done').length}</option>
           {selectableDomains.map(d=>(
             <option key={d} value={d}>
-              {DOMAIN_LABEL[d]||d} ({domainCounts[d]??0})
+              {DOMAIN_LABEL[d]||d} · 미처리 {domainCounts[d]??0}
             </option>
           ))}
         </select>}
