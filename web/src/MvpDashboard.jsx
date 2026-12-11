@@ -27,6 +27,11 @@ const SIM_CAMS = [1, 2, 3, 4, 5].map(n => ({
   offset: (n - 1) * 11.7,
 }));
 const simCamOf = stand => SIM_CAMS.find(c => c.stand === stand) || SIM_CAMS[0];
+// 스탠드 사이 시차: 같은 강판 구간이 S1을 먼저 지나고 S5를 마지막에 지난다.
+// 영상 파일은 '같은 시각 = 같은 구간'으로 맞춰져 있으므로, 화면에서는 앞 스탠드를 이만큼씩 앞당겨 튼다
+// (S1 = S5보다 4×값 앞). 판정기·DB는 그대로이고, 노란 띠는 가로 위치만 쓰므로 어긋나지 않는다
+const CAM_LEAD_SEC = 1.0;
+const camLeadOf = cam => (5 - (Number(String(cam?.stand || '').slice(1)) || 5)) * CAM_LEAD_SEC;
 const simCamEventsCache = new Map();
 const loadSimCamEvents = url => {
   if (!simCamEventsCache.has(url)) simCamEventsCache.set(url, fetch(url, {cache: 'no-cache'})
@@ -602,8 +607,9 @@ function useSimCamVideo(cam, running, reloadTick, syncT=null, startAt=0) {
   const [time, setTime] = useState(0);
   const [error, setError] = useState('');
   const src = fallback ? SIM_CAMS[0] : cam;
+  const lead = camLeadOf(cam);
   const syncRef = useRef(syncT);
-  syncRef.current = syncT;
+  syncRef.current = syncT == null ? null : syncT + lead;
 
   useEffect(()=>{ setFallback(false); },[cam.url]);
 
@@ -665,9 +671,10 @@ function useSimCamVideo(cam, running, reloadTick, syncT=null, startAt=0) {
     const videoEl = videoRef.current;
     if (!videoEl || syncT == null || fallback) return;
     const d = videoEl.duration;
-    const target = Number.isFinite(d) && d > 0 ? syncT % d : syncT;
+    const t = syncT + lead;
+    const target = Number.isFinite(d) && d > 0 ? t % d : t;
     if (Math.abs((videoEl.currentTime || 0) - target) > 1.5) videoEl.currentTime = target;
-  },[syncT, fallback]);
+  },[syncT, fallback, lead]);
 
   return {videoRef, info, time, error, fallback};
 }
