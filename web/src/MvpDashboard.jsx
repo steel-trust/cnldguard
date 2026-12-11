@@ -1,12 +1,24 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+// ColdGuard AI 대시보드 본체 (로그인 뒤 모든 탭)
+// 파일 구성 (위에서 아래 순서)
+//   1. 상수·라벨·권한 도우미, api() 호출 함수
+//   2. 로그인 화면 (Login)
+//   3. 설비 카메라: 실제 HLS(LiveCameraPanel) / 시뮬레이션 영상 5대(SimCameraPanel·SimCamTile·SimCamZoom) / AI 사진 검사
+//   4. 경보 상세·조치 버튼·스탠드 옆 패널
+//   5. MvpDashboard(): 상태·주기 조회(재생 1초, 경보 등 3초)·탭 이동·화면 조립
+//   6. 화면 조각: 설비 패널, 재생 패널, 승인 카드, 경보 표
+// 서버 데이터는 모두 '재생 위치까지'만 온다 (미래 차단). 화면은 서버 값을 보여 주기만 하고 판정을 만들지 않는다.
+import React, {Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Activity, AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, BarChart3, Bell, Check, ClipboardList, Clock3, MessageSquareText, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, ImageUp, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Smartphone, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
 import { useAlarmSound } from './useAlarmSound.js';
-import ReportsPanel from './ReportsPanel.jsx';
 import {AccountsPanel, ApprovalHistory, DemoScenarios, HandoverPanel, LifecycleTimeline, MethodCompare, SettingsPanel} from './ExtraPanels.jsx';
 import {usePushRoute} from './PushSettings.jsx';
 import './apiMvp.css';
-import StandScene3D from './StandScene3D.jsx';
+// 무거운 화면은 처음 쓸 때 따로 내려받는다 (코드 분할): 3D 설비(three.js ≈ 600KB)와 분석 리포트.
+// 로그인 화면·첫 화면이 이 코드를 기다리지 않아 앱 첫 로딩이 빨라진다
+const StandScene3D = lazy(() => import('./StandScene3D.jsx'));
+const ReportsPanel = lazy(() => import('./ReportsPanel.jsx'));
+const LazyFallback = ({text}) => <div className="mvp-lazy-loading" role="status">{text}</div>;
 import SidebarStatus from './SidebarStatus.jsx';
 import CamAiVideo from './CamAiVideo.jsx';
 import './industrialUI.css';
@@ -119,6 +131,9 @@ const sortQuickAccounts = list => [...list].sort((a, b) =>
   || Number(isHangulId(a.id)) - Number(isHangulId(b.id))
   || a.id.localeCompare(b.id, 'ko', {numeric: true, sensitivity: 'base'}));
 
+// ========== 1. 서버 호출 · 표시 도우미 ==========
+// API 호출: 세션 쿠키 포함·캐시 안 함. 실패하면 서버 오류 형식({error:{code,message}})의 메시지를 담은 Error를 던진다
+// (error.status = HTTP 코드, error.code = 서버 오류 코드 — 401이면 로그인 화면으로, duplicate면 목록에서 빼기 등에 씀)
 async function api(path, options={}) {
   const {headers: suppliedHeaders, ...requestOptions} = options;
   const headers = new Headers(suppliedHeaders || {});
@@ -166,6 +181,9 @@ const domainsFor = user => {
   return raw.filter(d => d in DOMAIN_LABEL);
 };
 
+// ---------- 권한 ----------
+// 서버가 권한 목록(permissions)을 주면 그것을, 아니면 역할(role) 기준 기본값을 쓴다.
+// 화면 버튼을 숨기는 용도일 뿐이고, 실제 허용 여부는 API·DB 규칙이 다시 검사한다
 const permissionsFor = user => {
   const raw = user?.permissions || user?.role_permissions || [];
   return Array.isArray(raw) ? raw : [];
@@ -246,6 +264,8 @@ function ThemeButton({theme, onClick}) {
   </button>;
 }
 
+// ========== 2. 로그인 화면 ==========
+// 계정 빠른 선택(/api/auth/accounts, 서버 .env LOGIN_ACCOUNT_LIST=off면 목록 숨김) · 아이디 기억(localStorage)
 function Login({onLogin, theme, onTheme, notice}) {
   const [username,setUsername]=useState(()=>{
     try{return localStorage.getItem(REMEMBER_USER_KEY)||'';}catch{return '';}
@@ -474,6 +494,8 @@ function EquipmentCameraPanel(props) {
   return <LiveCameraPanel {...props}/>;
 }
 
+// ========== 3. 설비 카메라 ==========
+// 실제 카메라(HLS 스트림)가 있으면 LiveCameraPanel, 서버에 카메라 API가 없으면 시뮬레이션 영상 5대(SimCameraPanel)
 function LiveCameraPanel({cameraStatus, compact=false, onOpenFull, embedded=false}) {
   const videoRef = useRef(null);
   const [streamUrl, setStreamUrl] = useState(()=>cameraStatus?.hls_url || cameraStatus?.stream_url || CAM_HLS_DEFAULT);
@@ -1009,6 +1031,8 @@ function CamAiUpload() {
   </>;
 }
 
+// ========== 4. 경보 상세 · 조치 · 스탠드 패널 ==========
+// 경보 상세: /api/alarms/{id}(추이·조치 이력)와 /api/judgments/{id}(근거 점수·원본 측정값)를 같이 불러 보여 준다
 function AlarmDetail({alarm,onClose,onNavigate}) {
   const [detail,setDetail]=useState(null);
   const [judgment,setJudgment]=useState(null);
@@ -1308,6 +1332,9 @@ function StandSidePanel({stand,alarms,user,connected,onClose,onOpenAlarm,onOpenS
   </>;
 }
 
+// ========== 5. 대시보드 본체 ==========
+// 상태는 여기 한 곳에 모으고 아래 화면 조각에 props로 내려 준다.
+// 주기 조회: 재생 위치 1초(/replay), 나머지 3초(refresh). 브라우저 탭이 숨겨지면 재생 조회는 쉰다
 export default function MvpDashboard() {
   const [theme,setTheme]=useState(()=>{try{return localStorage.getItem('coldguard-theme')||'dark';}catch{return 'dark';}});
   const [user,setUser]=useState(null);
@@ -1456,6 +1483,12 @@ export default function MvpDashboard() {
     return()=>{live=false;controller.abort();};
   },[]);
 
+  // ---------- 주기 조회 (3초) ----------
+  // 순서: ① /auth/me로 계정 변경·로그인 끊김 확인 → ② 경보·카메라·롤 상태·승인 대기를 한꺼번에(병렬) 조회.
+  // /health(누적 판정 수 count 포함, DB에 무거움)는 5번에 1번(약 15초)만 부른다. 화면의 DB 연결 표시는
+  // 경보 조회 성공 여부로도 바로 바뀌므로(lastApiError) 늦게 알아채는 일은 없다.
+  const HEALTH_EVERY=5;
+  const refreshTickRef=useRef(0);
   const sessionEndedRef=useRef(()=>{});
   sessionEndedRef.current=message=>{setLoginNotice(message||'다시 로그인하세요.');logout();};
   const refresh=useCallback(async({signal}={})=>{
@@ -1479,14 +1512,16 @@ export default function MvpDashboard() {
       if(e.name==='AbortError'||signal?.aborted)return;
       if(e.status===401){sessionEndedRef.current(e.message);return;}
     }
+    const withHealth=refreshTickRef.current++%HEALTH_EVERY===0;
     const results=await Promise.allSettled([
-      api('/health',{signal}),
+      withHealth?api('/health',{signal}):Promise.resolve(null),
       api(`/alarms?${alarmQuery.toString()}`,{signal}),
       api('/camera/status',{signal}),
-      api('/rolls/current',{signal})
+      api('/rolls/current',{signal}),
+      canViewApprovals(user)?api('/approvals/pending',{signal}):Promise.resolve(null)
     ]);
     if(signal?.aborted)return;
-    if(results[0].status==='fulfilled')setHealth(results[0].value);
+    if(withHealth&&results[0].status==='fulfilled')setHealth(results[0].value);
     if(results[1].status==='fulfilled'){
       const v=results[1].value;
       const rows=Array.isArray(v.items)?v.items:Array.isArray(v.alarms)?v.alarms:[];
@@ -1538,10 +1573,9 @@ export default function MvpDashboard() {
       setLastApiSuccess(Date.now());
     }
     if(canViewApprovals(user)){
-      try{
-        const p=await api('/approvals/pending',{signal});
-        if(!signal?.aborted)setApprovals(Array.isArray(p.items)?p.items:Array.isArray(p.approvals)?p.approvals:[]);
-      }catch(e){if(e.name!=='AbortError'&&!signal?.aborted)pushNotice('error',`승인 대기 조회 실패: ${e.message}`);}
+      const p=results[4];
+      if(p.status==='fulfilled')setApprovals(Array.isArray(p.value?.items)?p.value.items:Array.isArray(p.value?.approvals)?p.value.approvals:[]);
+      else if(p.reason?.name!=='AbortError')pushNotice('error',`승인 대기 조회 실패: ${p.reason?.message}`);
     }
     } finally {
       refreshInFlight.current=false;
@@ -1568,6 +1602,7 @@ export default function MvpDashboard() {
 
   useEffect(()=>{
     if(!user)return undefined;
+    refreshTickRef.current=0;          // 로그인·필터 변경 직후 첫 조회는 /health도 함께
     let active=true;
     let timer=null;
     let controller=null;
@@ -1720,6 +1755,24 @@ export default function MvpDashboard() {
     return()=>{document.removeEventListener('pointerdown',onDown);document.removeEventListener('keydown',onKey);};
   },[notifOpen]);
 
+  // 스탠드 S1~S5 요약 (3D 설비·스탠드 띠·상세 탭이 같이 씀). 재생 위치가 1초마다 바뀌어 화면이 자주 다시 그려지므로
+  // 경보·롤 상태가 바뀔 때만 다시 계산한다. 훅이라 아래 로그인 화면 return보다 앞에 둔다
+  const standSummaries=useMemo(()=>Array.from({length:5},(_,i)=>{
+    const id=`S${i+1}`;
+    const related=alarms.filter(a=>Number(a.stand)===i+1);
+    const latest=related[0];
+    // RUL·작업롤은 작업롤 경보에만 있다. 가장 최근 경보가 베어링·전기·표면이면 RUL이 사라지지 않게, 롤 정보가 있는 가장 최근 경보에서 읽는다
+    // 서버가 주는 현재 롤 상태(/api/rolls/current)를 먼저 쓴다: 작업롤 경보가 없거나 최근 목록 밖으로 밀린 스탠드도 RUL이 나온다
+    const withRoll=related.find(a=>a?.roll?.roll_id!=null||rulOf(a)!=null);
+    const now=rollNow[id];
+    const nowRul=now?.rul==null?null:Number(now.rul);
+    const activeCount=related.filter(a=>a.status!=='done').length;
+    return {id,roll:now?.roll_id??withRoll?.roll?.roll_id??null,status:activeCount?'warning':'pending',
+      speed:null,prob:latest?.summary?.prob??null,rul:Number.isFinite(nowRul)?nowRul:rulOf(withRoll),
+      coilsSinceInstall:now?.coils_since_install??null,mileageKm:now?.mileage_km??null,rulLive:now!=null,test_active:false,
+      alarmCount:related.length,activeAlarmCount:activeCount,latestAlarm:latest||null};
+  }),[alarms,rollNow]);
+
   if(authChecking)return <div className="mvp-loading">서버 인증 확인 중…</div>;
   if(!user)return <Login notice={loginNotice} onLogin={u=>{setLoginNotice('');sound.unlock(u?.username||u?.id||null);setUser(u);if(u?.must_change_password)setTab('settings');}} theme={theme} onTheme={()=>applyTheme(theme==='dark'?'light':'dark')}/>;
 
@@ -1738,21 +1791,6 @@ export default function MvpDashboard() {
   const camMeta=CAMERA_STATE_META[normalizeCameraState(camStatus)]||CAMERA_STATE_META.no_signal;
   const title=tab==='overview'?'통합 모니터링':tab==='alarms'?'경보 및 조치 이력':tab==='approvals'?'교체 요청 승인':tab==='quality'?'데이터 품질 모니터링':tab==='rolls'?'작업롤 참조 현황':tab==='camera'?'설비 카메라 실시간 보기':tab==='reports'?'분석 리포트':tab==='handover'?'근무 교대 인수인계':tab==='settings'?'알림 설정':tab==='accounts'?'계정 관리':'스탠드별 상세';
 
-  const standSummaries=Array.from({length:5},(_,i)=>{
-    const id=`S${i+1}`;
-    const related=alarms.filter(a=>Number(a.stand)===i+1);
-    const latest=related[0];
-    // RUL·작업롤은 작업롤 경보에만 있다. 가장 최근 경보가 베어링·전기·표면이면 RUL이 사라지지 않게, 롤 정보가 있는 가장 최근 경보에서 읽는다
-    // 서버가 주는 현재 롤 상태(/api/rolls/current)를 먼저 쓴다: 작업롤 경보가 없거나 최근 목록 밖으로 밀린 스탠드도 RUL이 나온다
-    const withRoll=related.find(a=>a?.roll?.roll_id!=null||rulOf(a)!=null);
-    const now=rollNow[id];
-    const nowRul=now?.rul==null?null:Number(now.rul);
-    const activeCount=related.filter(a=>a.status!=='done').length;
-    return {id,roll:now?.roll_id??withRoll?.roll?.roll_id??null,status:activeCount?'warning':'pending',
-      speed:null,prob:latest?.summary?.prob??null,rul:Number.isFinite(nowRul)?nowRul:rulOf(withRoll),
-      coilsSinceInstall:now?.coils_since_install??null,mileageKm:now?.mileage_km??null,rulLive:now!=null,test_active:false,
-      alarmCount:related.length,activeAlarmCount:activeCount,latestAlarm:latest||null};
-  });
   const selectedStandSummary=standSummaries.find(x=>x.id===selectedStand)||standSummaries[0];
 
   // ---------- 탭 간 이동 ----------
@@ -1801,7 +1839,7 @@ export default function MvpDashboard() {
           value={filterDomain}
           onChange={e=>setFilterDomain(e.target.value)}
         >
-          <option value="all">전체 분야 · 미처리 {alarms.filter(a=>a.status!=='done').length}</option>
+          <option value="all">전체 분야 · 미처리 {pendingAlarmCount}</option>
           {selectableDomains.map(d=>(
             <option key={d} value={d}>
               {DOMAIN_LABEL[d]||d} · 미처리 {domainCounts[d]??0}
@@ -1952,7 +1990,7 @@ export default function MvpDashboard() {
             onViewChange={changeEquipView}
             showCamera={canViewCamera(user)}
             camMeta={camMeta}
-            scene={<StandScene3D stands={standSummaries} selected={selectedStand} onSelect={setSelectedStand} onOpen={setStandPanelId} running={isPlaying} playSpeed={Number(replay?.speed??speed)||1} connected={Boolean(health?.status==='ok'||health?.db==='ok')}/>}
+            scene={<Suspense fallback={<LazyFallback text="3D 설비 불러오는 중…"/>}><StandScene3D stands={standSummaries} selected={selectedStand} onSelect={setSelectedStand} onOpen={setStandPanelId} running={isPlaying} playSpeed={Number(replay?.speed??speed)||1} connected={Boolean(health?.status==='ok'||health?.db==='ok')}/></Suspense>}
             camera={<EquipmentCameraPanel cameraStatus={camStatus} embedded wall={equipView==='camera'} stand={selectedStand} onSelectStand={setSelectedStand} onOpenFull={()=>setTab('camera')}/>}
             stands={standSummaries}
             selectedStand={selectedStand}
@@ -1979,10 +2017,12 @@ export default function MvpDashboard() {
         {tab==='camera'&&canViewCamera(user)&&<EquipmentCameraPanel cameraStatus={camStatus} stand={selectedStand} onSelectStand={setSelectedStand}/>}
         {tab==='reports'&&<>
           <FilterContext domain={filterDomain} stand={filterStand} onClearDomain={()=>setFilterDomain('all')} onClearStand={()=>setFilterStand('all')} note="분석 리포트은 '데이터 불러오기'를 눌러야 바뀐 필터로 다시 집계됩니다."/>
+          <Suspense fallback={<LazyFallback text="분석 리포트 불러오는 중…"/>}>
           <ReportsPanel api={api} user={user} replay={replay} labels={REPORT_LABELS}
             domain={filterDomain} onDomainChange={d=>{if(d==='all'||selectableDomains.includes(d))setFilterDomain(d);}}
             stand={filterStand} onStandChange={setFilterStand}
             onOpenAlarm={openAlarmById}/>
+          </Suspense>
         </>}
 
         {tab==='stands'&&<section className="mvp-panel">
@@ -2107,6 +2147,7 @@ export default function MvpDashboard() {
   </div>;
 }
 
+// ========== 6. 화면 조각 (설비 패널 · 재생 패널 · 승인 카드 · 경보 표) ==========
 const EQUIP_VIEWS=[['both','함께 보기'],['3d','3D 설비'],['camera','카메라']];
 
 function EquipmentMonitorPanel({view,onViewChange,showCamera,camMeta,scene,camera,stands,selectedStand,onSelectStand,onOpenStand}) {
