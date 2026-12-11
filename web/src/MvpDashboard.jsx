@@ -360,7 +360,7 @@ function Login({onLogin, theme, onTheme, notice}) {
               value={username}
               onChange={e=>setUsername(e.target.value)}
               required
-              placeholder="예: operator01, workroll01"
+              placeholder="아이디 입력"
               disabled={busy}
             />
           </div>
