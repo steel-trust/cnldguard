@@ -151,3 +151,18 @@ def test_next_rows_start_at_replay_start():
 def test_next_rows_skip_ahead_when_far_behind():
     rows, skipped = W.next_rows(judged=2000, target=2200, batch=2, max_lag=50, start_row=2000)
     assert rows == [2150, 2151] and skipped == (2001, 2149)
+
+
+# ---------- 되감기 (재생을 뒤로 옮김) ----------
+def test_next_rows_restart_near_replay_after_seek_back():
+    """판정 위치(20004)보다 재생(5000)이 뒤면, 재생 위치 바로 앞부터 다시 판정한다 (빈 화면 방지)"""
+    assert W.next_rows(judged=20004, target=5000, batch=3, max_lag=60, start_row=2000) == ([4998, 4999, 5000], None)
+
+
+def test_next_rows_seek_back_before_start():
+    assert W.next_rows(judged=20004, target=1500, batch=3, max_lag=60, start_row=2000) == ([], None)
+
+
+def test_rows_to_judge_skips_already_judged():
+    """되감은 구간에 이미 판정이 있으면 모델을 다시 돌리지 않는다"""
+    assert W.rows_to_judge([4998, 4999, 5000], already={4999}) == [4998, 5000]

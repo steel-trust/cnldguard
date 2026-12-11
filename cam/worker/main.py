@@ -106,13 +106,24 @@ def check_model(run: dict) -> tuple[Path, str, float]:
 
 
 def next_rows(judged: int, target: int, batch: int, max_lag: int, start_row: int):
-    """반환: (이번에 판정할 행들, 건너뛴 구간 또는 None)"""
+    """반환: (이번에 판정할 행들, 건너뛴 구간 또는 None)
+
+    재생을 뒤로 옮기면(target < judged) 재생 위치 바로 앞부터 다시 판정한다 → 되감은 구간 화면이 비지 않게
+    """
+    if target < judged:
+        first = max(start_row, target - batch + 1)
+        return list(range(first, target + 1)), None
     first = max(judged + 1, start_row)
     skipped = None
     if target - first > max_lag:
         skipped = (first, target - max_lag - 1)
         first = target - max_lag
     return list(range(first, min(first + batch - 1, target) + 1)), skipped
+
+
+def rows_to_judge(rows: list[int], already: set[int]) -> list[int]:
+    """이미 판정이 있는 코일은 다시 돌리지 않는다 (되감기 뒤 재생이 판정된 구간을 다시 지날 때)"""
+    return [r for r in rows if r not in already]
 
 
 # ---------- 영상·모델 ----------
@@ -183,14 +194,16 @@ def step(conn, state: dict) -> bool:
             log.warning("재생보다 많이 밀려 %d~%d행 표면 판정을 건너뜀", *skipped)
         coils = {r["row_num"]: r["coil_id"] for r in conn.execute(
             "SELECT row_num, coil_id FROM tcm.coil WHERE data_id = %s AND row_num = ANY(%s)", (DATA_ID, rows))}
+        already = {r["row_num"] for r in conn.execute(
+            "SELECT DISTINCT row_num FROM tcm.judgment WHERE run_id = %s AND row_num = ANY(%s)", (run["run_id"], rows))}
         n_alarm_rows = 0
-        for row in rows:
+        for row in rows_to_judge(rows, already):
             if row not in coils:
                 continue
             for j in judge_coil(coils[row], row, cams.detect, REPLAY_START, SEC_PER_COIL, cams.duration,
                                 state.setdefault("memory", {})):
                 conn.execute("""INSERT INTO tcm.judgment (run_id, domain, coil_id, stand, score, prob, decision, features)
-                                VALUES (%s, 'surface', %s, %s, %s, %s, %s, %s)""",
+                                VALUES (%s, 'surface', %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
                              (run["run_id"], j["coil_id"], j["stand"], j["score"], j["prob"], j["decision"],
                               json.dumps(j["features"])))
                 n_alarm_rows += j["decision"] == "inspect"
