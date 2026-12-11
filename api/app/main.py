@@ -494,6 +494,189 @@ def judgment_detail(judgment_id: int, user: dict = Depends(current_user)):
     return {'judgment': j, 'other_stands': others, 'raw': raw}
 
 
+# ---------- 분석 리포트 (산출물) ----------
+# 예전에는 브라우저가 경보마다 상세·판정을 따로 불러(경보 200건 ≈ 요청 400번) 수십 초가 걸렸다.
+# 이 API는 리포트에 필요한 값을 SQL 몇 번으로 한 번에 모아 돌려준다. 미래 차단·담당 분야 제한은 경보 목록과 같다.
+REPORT_MAX_ALARMS = 5000      # 한 번에 돌려주는 경보 상한 (그 이상은 truncated=true)
+REPORT_MAX_SCATTER = 1500     # 하중-토크 산점도에 쓰는 경보 수 상한 (최신순)
+
+REPORT_ALARM_SQL = """
+SELECT a.alarm_id, a.domain, a.group_key, a.stand, a.occurrence, a.status, a.created_at, a.updated_at,
+       f.judgment_id AS first_judgment_id, f.row_num AS first_row,
+       l.judgment_id AS latest_judgment_id, l.row_num AS latest_row, l.coil_id AS latest_coil_id,
+       l.score, l.prob, l.decision, l.roll_id, r.rule_version, r.model_name,
+       (r.params->>'threshold')::float AS threshold,
+       cs.roll_campaign, cs.coils_since_install, cs.work_roll_mileage
+FROM tcm.alarm a
+JOIN tcm.model_run m ON m.run_id = a.run_id AND m.is_active
+JOIN tcm.rule r ON r.rule_version = m.rule_version
+JOIN tcm.judgment f ON f.judgment_id = a.first_judgment_id
+JOIN LATERAL (
+    SELECT j.* FROM tcm.judgment j
+    WHERE j.judgment_id IN (a.first_judgment_id, a.latest_judgment_id) AND j.row_num <= %(upto)s
+    ORDER BY j.row_num DESC LIMIT 1) l ON true
+LEFT JOIN tcm.coil_stand cs ON cs.coil_id = l.coil_id AND cs.stand = l.stand
+WHERE NOT a.is_test AND a.deleted_at IS NULL AND a.data_id = %(data_id)s
+  AND f.row_num BETWEEN %(lo)s AND %(hi)s
+  AND (%(domains)s::text[] IS NULL OR a.domain = ANY(%(domains)s::text[]))
+  AND (%(domain)s::text IS NULL OR a.domain = %(domain)s::text)
+  AND (%(stand)s::smallint IS NULL OR a.stand = %(stand)s::smallint)
+ORDER BY a.alarm_id DESC LIMIT %(limit)s
+"""
+
+# 분야 × 규칙 버전(모델)별 집계. 운영 중이 아닌 예전 모델의 경보까지 포함해 버전끼리 비교한다
+REPORT_AGG_SQL = """
+SELECT a.domain, r.rule_version, r.model_name, m.is_active,
+       count(*) AS alarms,
+       count(*) FILTER (WHERE a.status = 'done') AS closed,
+       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM tcm.action x WHERE x.alarm_id = a.alarm_id AND x.action_type = 'false_alarm')) AS false_alarm,
+       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM tcm.action x WHERE x.alarm_id = a.alarm_id AND x.action_type = 'replace_request')) AS replaced,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY fa.ack_min) AS ack_med,
+       avg(l.score) AS score_avg
+FROM tcm.alarm a
+JOIN tcm.model_run m ON m.run_id = a.run_id AND (m.is_active OR %(all_runs)s)
+JOIN tcm.rule r ON r.rule_version = m.rule_version
+JOIN tcm.judgment f ON f.judgment_id = a.first_judgment_id
+JOIN LATERAL (
+    SELECT j.score FROM tcm.judgment j
+    WHERE j.judgment_id IN (a.first_judgment_id, a.latest_judgment_id) AND j.row_num <= %(upto)s
+    ORDER BY j.row_num DESC LIMIT 1) l ON true
+LEFT JOIN LATERAL (
+    SELECT extract(epoch FROM min(x.created_at) - a.created_at) / 60.0 AS ack_min
+    FROM tcm.action x WHERE x.alarm_id = a.alarm_id) fa ON true
+WHERE NOT a.is_test AND a.deleted_at IS NULL AND a.data_id = %(data_id)s
+  AND f.row_num BETWEEN %(lo)s AND %(hi)s
+  AND (%(domains)s::text[] IS NULL OR a.domain = ANY(%(domains)s::text[]))
+  AND (%(domain)s::text IS NULL OR a.domain = %(domain)s::text)
+  AND (%(stand)s::smallint IS NULL OR a.stand = %(stand)s::smallint)
+GROUP BY a.domain, r.rule_version, r.model_name, m.is_active
+ORDER BY a.domain, m.is_active DESC, r.rule_version
+"""
+
+
+def _minutes(a, b) -> Optional[float]:
+    if a is None or b is None or b < a:
+        return None
+    return round((b - a).total_seconds() / 60.0, 2)
+
+
+def _f(v) -> Optional[float]:
+    return None if v is None else float(v)
+
+
+@app.get('/api/reports/summary', tags=['분석 리포트'],
+         summary='분석 리포트 한 번에: 기간(행 범위) 안의 경보·조치·산점도·모델 버전 비교·롤 수명·직전 기간 비교')
+def report_summary(domain: Optional[Literal['all', 'workroll', 'bearing', 'electrical', 'reduction']] = Query(None),
+                   stand: Optional[int] = Query(None, ge=1, le=5, description='비우면 전체 스탠드'),
+                   from_row: Optional[int] = Query(None, ge=0, le=LAST_ROW, description='비우면 재생 시작 행'),
+                   to_row: Optional[int] = Query(None, ge=0, le=LAST_ROW, description='비우면 현재 재생 위치 (재생 위치를 넘으면 잘림)'),
+                   compare: bool = Query(True, description='같은 길이의 직전 기간 집계도 함께'),
+                   user: dict = Depends(current_user)):
+    domain = None if domain == 'all' else domain
+    upto = replay.current()
+    lo = REPLAY_START if from_row is None else from_row
+    hi = upto if to_row is None else min(to_row, upto)
+    if lo > hi:
+        raise ApiError(400, 'invalid_input', '시작 행이 끝 행(또는 현재 재생 위치)보다 뒤입니다')
+    base = {'upto': upto, 'data_id': DATA_ID, 'domains': domain_filter(user), 'domain': domain, 'stand': stand}
+    with db() as conn:
+        rows = conn.execute(REPORT_ALARM_SQL, {**base, 'lo': lo, 'hi': hi, 'limit': REPORT_MAX_ALARMS + 1}).fetchall()
+        truncated = len(rows) > REPORT_MAX_ALARMS
+        rows = rows[:REPORT_MAX_ALARMS]
+        ids = [r['alarm_id'] for r in rows]
+        acts = conn.execute(
+            """SELECT a.alarm_id, a.action_id, a.action_type, u.username, a.reason, a.memo, a.created_at,
+                      p.result AS approval_result, pu.username AS approver, p.decided_at
+               FROM tcm.action a JOIN tcm.app_user u USING (user_id)
+               LEFT JOIN tcm.approval p USING (action_id) LEFT JOIN tcm.app_user pu ON pu.user_id = p.approver_id
+               WHERE a.alarm_id = ANY(%s) ORDER BY a.alarm_id, a.created_at, a.action_id""", (ids,)).fetchall() if ids else []
+        # 산점도: 경보 최신 판정 코일의 스탠드별 하중·토크 (같은 코일의 다른 스탠드는 focus=false)
+        sc_alarms = rows[:REPORT_MAX_SCATTER]
+        coil_ids = list({r['latest_coil_id'] for r in sc_alarms if r['latest_coil_id'] is not None})
+        raw = conn.execute(
+            """SELECT coil_id, stand, roll_id, force, torque FROM tcm.coil_stand
+               WHERE coil_id = ANY(%s) AND force IS NOT NULL AND torque IS NOT NULL""", (coil_ids,)).fetchall() if coil_ids else []
+        # 롤 수명: 경보가 난 롤의 현재(재생 위치까지) 사용량
+        roll_ids = list({r['roll_id'] for r in rows if r['roll_id'] is not None})
+        roll_rows = conn.execute(
+            """SELECT cs.roll_id, ro.stand, ro.roll_campaign, ro.first_row_num,
+                      max(c.row_num) AS last_row, max(cs.coils_since_install) AS coils,
+                      max(cs.work_roll_mileage) AS mileage
+               FROM tcm.coil_stand cs JOIN tcm.coil c USING (coil_id) JOIN tcm.roll ro ON ro.roll_id = cs.roll_id
+               WHERE cs.roll_id = ANY(%s) AND c.row_num <= %s
+               GROUP BY cs.roll_id, ro.stand, ro.roll_campaign, ro.first_row_num""", (roll_ids, upto)).fetchall() if roll_ids else []
+        models = conn.execute(REPORT_AGG_SQL, {**base, 'lo': lo, 'hi': hi, 'all_runs': True}).fetchall()
+        previous = None
+        span = hi - lo + 1
+        if compare and lo - span >= REPLAY_START:
+            p_lo, p_hi = lo - span, lo - 1
+            prev = conn.execute(REPORT_AGG_SQL, {**base, 'lo': p_lo, 'hi': p_hi, 'all_runs': False}).fetchall()
+            by = {}
+            for p in prev:
+                d = by.setdefault(p['domain'], {'count': 0, 'closed': 0, 'false_alarm': 0, 'replaced': 0})
+                d['count'] += p['alarms']; d['closed'] += p['closed']
+                d['false_alarm'] += p['false_alarm']; d['replaced'] += p['replaced']
+            previous = {'from_row': p_lo, 'to_row': p_hi, 'coils': span, 'from_sim': sim_time(p_lo), 'to_sim': sim_time(p_hi), 'by_domain': by}
+
+    acts_by = {}
+    for x in acts:
+        acts_by.setdefault(x['alarm_id'], []).append(x)
+    alarms_out = []
+    for r in rows:
+        a = alarm_row(r)
+        a['summary']['threshold'] = r['threshold']
+        xs = acts_by.get(r['alarm_id'], [])
+        closing = next((x for x in xs if x['action_type'] in ('resolve', 'false_alarm')), None)
+        fa = next((x for x in xs if x['action_type'] == 'false_alarm'), None)
+        a['report'] = {
+            'ack_min': _minutes(r['created_at'], xs[0]['created_at']) if xs else None,
+            'close_min': _minutes(r['created_at'], closing['created_at']) if closing else None,
+            'last_action': xs[-1]['action_type'] if xs else None,
+            'false_alarm': fa is not None,
+            'false_reason': ((fa['reason'] or fa['memo'] or '').strip() if fa else None),
+            'false_by': fa['username'] if fa else None,
+            'false_at': fa['created_at'] if fa else None,
+            'replaced': any(x['action_type'] == 'replace_request' for x in xs),
+            'action_count': len(xs),
+        }
+        alarms_out.append(a)
+
+    alarm_by_coil = {}
+    for r in sc_alarms:
+        alarm_by_coil.setdefault(r['latest_coil_id'], []).append(r)
+    scatter = []
+    for p in raw:
+        for r in alarm_by_coil.get(p['coil_id'], []):
+            scatter.append({'alarm_id': r['alarm_id'], 'domain': r['domain'], 'stand': p['stand'], 'roll_id': p['roll_id'],
+                            'row_num': r['latest_row'], 'sim_time': sim_time(r['latest_row']),
+                            'force': _f(p['force']), 'torque': _f(p['torque']),
+                            'focus': r['stand'] is None or r['stand'] == p['stand']})
+
+    rolls = []
+    for ro in roll_rows:
+        mine = [r for r in rows if r['roll_id'] == ro['roll_id']]
+        reqs = [x for r in mine for x in acts_by.get(r['alarm_id'], []) if x['action_type'] == 'replace_request']
+        approved = [x for x in reqs if x['approval_result'] == 'approved']
+        leads = [m for m in (_minutes(x['created_at'], x['decided_at']) for x in reqs) if m is not None]
+        rolls.append({'roll_id': ro['roll_id'], 'stand': ro['stand'], 'roll_campaign': ro['roll_campaign'],
+                      'first_row': ro['first_row_num'], 'last_row': ro['last_row'], 'coils': ro['coils'],
+                      'mileage': _f(ro['mileage']), 'rul': rul_coils(ro['coils'], _f(ro['mileage'])),
+                      'alarms': len(mine), 'first_alarm_coils': min((r['coils_since_install'] for r in mine
+                                                                     if r['coils_since_install'] is not None), default=None),
+                      'replace_requests': len(reqs), 'approved': len(approved),
+                      'approval_lead_min': round(sum(leads) / len(leads), 2) if leads else None})
+    rolls.sort(key=lambda x: (-x['alarms'], x['roll_id']))
+
+    return {
+        'range': {'from_row': lo, 'to_row': hi, 'upto': upto, 'coils': hi - lo + 1,
+                  'from_sim': sim_time(lo), 'to_sim': sim_time(hi), 'start_row': REPLAY_START},
+        'alarms': alarms_out, 'truncated': truncated, 'max_alarms': REPORT_MAX_ALARMS,
+        'actions': acts, 'scatter': scatter, 'scatter_alarms': len(sc_alarms),
+        'models': [{**m, 'ack_med': _f(m['ack_med']), 'score_avg': _f(m['score_avg'])} for m in models],
+        'rolls': rolls, 'previous': previous,
+    }
+
+
 # ---------- 조치 ----------
 class ActionIn(BaseModel):
     alarm_id: int
