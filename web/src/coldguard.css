@@ -874,6 +874,9 @@ body:has(.mvp-login,.mvp-shell) {margin:0;background:#08111b;}
 .mvp-shell .mvp-report-warn {color:#ff6b70;font-weight:700;}
 .mvp-shell .mvp-spin {animation:mvp-report-spin 1s linear infinite;}
 @keyframes mvp-report-spin {to{transform:rotate(360deg);}}
+/* 리포트 드롭다운 글자 아래가 잘리던 문제: 높이를 고정한 칸에 위아래 패딩(9px)이 더해져 글자 칸이 모자랐다 (Windows 맑은 고딕에서 두드러짐) */
+.mvp-shell .mvp-reports :is(select,input[type="datetime-local"]) {padding-top:0;padding-bottom:0;line-height:1.45;}
+.mvp-shell .mvp-report-inline select {height:38px;min-height:38px;font-size:13.5px;text-overflow:ellipsis;}
 :root[data-theme="light"] .mvp-shell .mvp-report-insights {background:#f4f8fd;}
 :root[data-theme="light"] .mvp-shell .mvp-report-delta.bad {color:#d23a40;}
 :root[data-theme="light"] .mvp-shell .mvp-report-delta.good {color:#13906f;}
