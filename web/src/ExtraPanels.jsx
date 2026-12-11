@@ -9,7 +9,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Bookmark, FileSpreadsheet, Play, Plus, Printer, RefreshCw, Trash2, UserPlus, Volume2} from 'lucide-react';
 import PushSettings from './PushSettings.jsx';
-import {downloadCsv, mapLimit, minutesBetween, stamp, standKey} from './ReportsPanel.jsx';
+import {downloadCsv, mapLimit, minutesBetween, stamp, standKey} from './reportUtils.js';
 
 const DOMAIN_ORDER = ['workroll', 'bearing', 'electrical', 'reduction'];
 const ROLE_OPTIONS = ['operator', 'engineer', 'lead', 'manager', 'admin', 'viewer'];

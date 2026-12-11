@@ -4,6 +4,7 @@
 
 const enc = new TextEncoder();
 
+// zip 파일마다 넣는 CRC-32 체크섬 표 (한 번만 계산해 둠)
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {

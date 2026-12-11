@@ -6,6 +6,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Download, FileSpreadsheet, Image as ImageIcon, Link2, Printer, RefreshCw, Sheet} from 'lucide-react';
 import {buildXlsx} from './xlsx.js';
+import {downloadBlob, downloadCsv, median, stamp, standKey} from './reportUtils.js';
 
 const DOMAIN_COLORS = {workroll:'#4c9dff', bearing:'#ffad33', electrical:'#b48cff', reduction:'#2ec9a0'};
 const DOMAIN_ORDER = ['workroll','bearing','electrical','reduction'];
@@ -24,25 +25,9 @@ const RUL_WARN = 50;   // 남은 코일이 이 값 이하인 롤은 핵심 요�
 
 /* ---------------- 공통 유틸 ---------------- */
 const num = v => { const n = Number(v); return Number.isFinite(n) ? n : null; };
-export const standKey = s => (s == null || s === '' ? null : String(s).replace(/^s/i, ''));
-export const median = arr => {
-  const a = arr.filter(v => v != null && Number.isFinite(v)).sort((x, y) => x - y);
-  if (!a.length) return null;
-  const m = Math.floor(a.length / 2);
-  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
-};
-export const minutesBetween = (from, to) => {
-  const a = Date.parse(from), b = Date.parse(to);
-  return Number.isFinite(a) && Number.isFinite(b) && b >= a ? (b - a) / 60000 : null;
-};
 const round = (v, d = 2) => (v == null ? '' : Number(v.toFixed(d)));
 const fmt = (v, d = 2) => (v == null || !Number.isFinite(v) ? '—' : v.toLocaleString('ko-KR', {maximumFractionDigits: d}));
 const pct = v => (v == null || !Number.isFinite(v) ? '—' : `${(v * 100).toFixed(1)}%`);
-export const stamp = () => {
-  const d = new Date(), p = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`;
-};
-
 // 최소제곱 직선: y = slope·x + intercept, 결정계수 R², 피어슨 r
 export function ols(points) {
   const pts = points.filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
@@ -75,25 +60,6 @@ function niceTicks(min, max, count = 5) {
 const COMPACT = new Intl.NumberFormat('ko-KR', {notation: 'compact', maximumFractionDigits: 1});
 const tickLabel = v => (Math.abs(v) >= 10000 ? COMPACT.format(v) : v.toLocaleString('ko-KR', {maximumFractionDigits: 3}));
 
-export function toCsv(columns, rows) {
-  const esc = v => {
-    if (v == null) return '';
-    const s = String(v);
-    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  const lines = [columns.map(c => esc(c.label)).join(',')];
-  for (const r of rows) lines.push(columns.map(c => esc(typeof c.value === 'function' ? c.value(r) : r[c.key])).join(','));
-  return '﻿' + lines.join('\r\n'); // BOM: 엑셀에서 한글이 깨지지 않게
-}
-export function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = filename; a.rel = 'noopener';
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
-}
-export const downloadCsv = (filename, columns, rows) => downloadBlob(new Blob([toCsv(columns, rows)], {type: 'text/csv;charset=utf-8'}), filename);
-
 // 화면의 SVG를 흰 배경 · 어두운 글자로 바꿔 문자열로 (PNG · 인쇄용)
 function exportSvgString(svgEl) {
   const clone = svgEl.cloneNode(true);
@@ -122,21 +88,6 @@ async function downloadSvgAsPng(svgEl, filename, scale = 2) {
   ctx.drawImage(img, 0, 0, vb[2], vb[3]);
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
   if (blob) downloadBlob(blob, filename);
-}
-
-export async function mapLimit(items, limit, fn, onEach, signal) {
-  const out = new Array(items.length);
-  let next = 0, done = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
-      const i = next++;
-      try { out[i] = await fn(items[i], i); } catch (e) { if (e?.name === 'AbortError') throw e; out[i] = null; }
-      done += 1; onEach?.(done);
-    }
-  };
-  await Promise.all(Array.from({length: Math.min(limit, items.length)}, worker));
-  return out;
 }
 
 /* ---------------- 기간 · 링크 ---------------- */
