@@ -53,6 +53,7 @@ def wide_from_db(coils: Sequence[Mapping[str, Any]], stands: Sequence[Mapping[st
 
 
 def _num(v) -> float | None:
+    """DB에 넣을 수 있는 숫자로 바꾼다. None·NaN·무한대는 None"""
     if v is None:
         return None
     v = float(v)

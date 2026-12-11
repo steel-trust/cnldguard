@@ -21,10 +21,12 @@ TILE = 400
 
 
 def kind_of(path):
+    """모델 파일 이름으로 종류를 정한다 (이름에 yolo가 있으면 yolo, 아니면 rtdetr)"""
     return "yolo" if "yolo" in Path(path).name.lower() else "rtdetr"
 
 
 def _iou(a, b):
+    """두 상자의 IoU(겹친 넓이 / 합친 넓이)"""
     x1, y1 = max(a[0], b[0]), max(a[1], b[1])
     x2, y2 = min(a[2], b[2]), min(a[3], b[3])
     i = max(0.0, x2 - x1) * max(0.0, y2 - y1)
@@ -33,6 +35,7 @@ def _iou(a, b):
 
 
 def _shift(box, dy):
+    """상자를 세로로 dy만큼 옮긴다 (강판이 흘러간 만큼)"""
     return [box[0], box[1] + dy, box[2], box[3] + dy]
 
 
@@ -40,6 +43,7 @@ class SurfaceAI:
     """검사 구역 추론 + 강판 좌표 트래킹. 좌표는 모두 (x1, y1, x2, y2), 판 폭 방향 x는 판 왼쪽 끝 기준"""
 
     def __init__(self, onnx_path, strip_w, strip_len, scan_y, conf=None, min_hits=2, band_h=TILE, threads=None):
+        """검사선 주변 띠(band_h)를 모델로 보는 추적기를 만든다. min_hits번 연속 같은 자리에서 잡혀야 확정"""
         self.kind = kind_of(onnx_path)
         self.det = Detector(onnx_path, self.kind, threads=threads)
         self.conf = DEFAULT_CONF[self.kind] if conf is None else conf
@@ -138,6 +142,7 @@ class SurfaceAI:
         return xo / narrow
 
     def confirmed(self):
+        """확정된 긁힘 추적 목록"""
         return [t for t in self.tracks if t["confirm_t"] is not None]
 
     def match_labels(self, label_boxes):

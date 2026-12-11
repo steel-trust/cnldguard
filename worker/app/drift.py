@@ -39,6 +39,7 @@ def reference(raw: pd.DataFrame, columns=COLUMNS) -> dict[str, tuple[np.ndarray,
 
 
 def psi(ref: dict[str, tuple[np.ndarray, np.ndarray]], window: pd.DataFrame) -> dict[str, float]:
+    """피처별 PSI(분포 이동 지수): 기준 구간 분포(ref: 구간 경계·비율)와 최근 판정 구간(window)을 비교한다. 값이 클수록 입력 분포가 달라졌다는 뜻"""
     out = {}
     for c, (edges, p) in ref.items():
         x = window[c].to_numpy(float)

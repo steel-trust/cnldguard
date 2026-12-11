@@ -29,6 +29,7 @@ KEYS = ['data_id', 'row_num', 'coil_id']
 
 
 def add_common(df):
+    """스탠드별 입·출측 두께와 두께 감소량(dh)을 공통 컬럼으로 더한다"""
     df = df.copy()
     h = df['thickness_entry']
     for s in ST:
@@ -43,6 +44,7 @@ def add_common(df):
 
 
 def X_of(df, s, with_force=False):
+    """스탠드 s의 정상 예측식 입력(로그 변환한 운전 조건, 베어링은 실측 압연력 추가)"""
     X = pd.DataFrame({
         'h_in': np.log(df[f'h_in_{s}']), 'h_out': np.log(df[f'h_out_{s}']),
         'red': np.log(df[f'reduction_{s}']), 'dh': np.log(df[f'dh_{s}']),
@@ -59,10 +61,12 @@ def X_of(df, s, with_force=False):
 
 
 def group_stats(values, keys):
+    """그룹별 평균·표준편차·개수"""
     return values.groupby(keys).agg(['mean', 'std', 'count'])
 
 
 def red_z(df, S):
+    """스탠드별 압하율이 정상 예측값에서 벗어난 정도(z 점수)"""
     rcols = [f'reduction_{s}' for s in ST]
     expected = S['red_model'].predict(df[SPEC])
     e = df[rcols].to_numpy() - expected
@@ -71,6 +75,7 @@ def red_z(df, S):
 
 
 def fit_stats(df):
+    """학습 정상 코일로 정상 기준(통계 묶음 S)을 만든다 (모델팀 원본 피처 코드)"""
     n = df['product'].value_counts()
     S = {'products': set(n[n >= MIN_COILS].index)}
 
@@ -107,6 +112,7 @@ def fit_stats(df):
 
 
 def calibrate(res, df, st):
+    """잔차를 제품별 통계로 보정 (없으면 강종별, 그것도 없으면 보정 없음)"""
     P = st['prod'][st['prod']['count'] >= MIN_COILS]
     G = st['grade'][st['grade']['count'] >= MIN_COILS]
     mean = df['product'].map(P['mean']).fillna(df['grade'].map(G['mean'])).fillna(0)
@@ -115,6 +121,7 @@ def calibrate(res, df, st):
 
 
 def make_features(df, S):
+    """정상 기준 S로 분야별 판정 피처를 만든다 (모델팀 원본 피처 코드)"""
     f = red_z(df, S)
     V = f[[f'red_z_{s}' for s in [1, 2, 3, 4]]].values - S['z_mean']
     f['red_t2'] = np.einsum('ij,jk,ik->i', V, S['z_inv_cov'], V)

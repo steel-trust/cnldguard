@@ -38,6 +38,7 @@ def fit_stats_alpha(df, alphas):
 
 
 def main():
+    """파일 3·4 5겹 교차검증으로 alpha 설정 A·B·C의 놓침·오경보를 비교해 출력한다 (파일 5는 읽지 않음)"""
     import joblib
     if cv.sha256(cv.PKL) != cv.PKL_SHA:
         raise SystemExit("v2 pkl sha256 불일치")

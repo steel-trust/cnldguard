@@ -70,6 +70,7 @@ def features_of(data: pd.DataFrame, S) -> pd.DataFrame:
 
 def process_batch(raw: pd.DataFrame, stats: Mapping[str, Any], models: Optional[Mapping[str, Any]] = None,
                   thresholds: Optional[Mapping[str, float]] = None, bundle: Optional[Mapping[str, Any]] = None) -> dict:
+    """코일 묶음 하나의 판정 피처를 만든다 (pkl 안의 고정 정상 기준 사용, 입력이 깨진 코일은 보류). 판정기가 부른다"""
     if bundle is None or "stats" not in bundle:
         raise ValueError("fs_v2는 pkl 묶음(bundle['stats'])이 필요합니다")
     S = dict(stats)
@@ -102,6 +103,7 @@ def process_batch(raw: pd.DataFrame, stats: Mapping[str, Any], models: Optional[
 
 
 def _cols(model) -> list[str]:
+    """모델이 학습 때 본 피처 이름 목록 (scikit-learn·CatBoost 둘 다 지원)"""
     for attr in ("feature_names_in_", "feature_names_"):
         names = getattr(model, attr, None)
         if names is not None and len(names):

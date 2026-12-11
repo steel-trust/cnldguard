@@ -57,6 +57,7 @@ _stop = False
 
 
 def _on_term(*_):
+    """SIGTERM(컨테이너 종료)을 받으면 지금 묶음을 끝내고 멈추도록 표시한다"""
     global _stop
     _stop = True
 
@@ -79,6 +80,7 @@ def active_worker_runs(conn) -> list[dict]:
 
 
 def sha256_file(p: Path) -> str:
+    """파일 sha256 (1MB씩 읽음). 모델을 열기 전에 등록값과 대조할 때 쓴다"""
     h = hashlib.sha256()
     with open(p, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -87,7 +89,9 @@ def sha256_file(p: Path) -> str:
 
 
 class ModelCache:
+    """운영 모델 묶음을 한 번만 읽어 두는 캐시. 운영 실행(경로·sha256)이 바뀌면 다시 확인하고 읽는다"""
     def __init__(self):
+        """아직 읽은 모델이 없는 상태로 만든다"""
         self.key = None
         self.bundle = None
 
@@ -136,6 +140,7 @@ def batch_kwargs(F, bundle: dict, thresholds: dict) -> dict:
 
 # ---------- 기준선 상태 ----------
 def load_baseline(conn, fset: str, sha: str, base_path: Path) -> dict:
+    """지금 쓰는 정상 기준값(제품·강종별 통계)을 DB에서 잠그고 읽는다. 처음이면 모델 옆 기준값 JSON으로 시작한다"""
     row = conn.execute("""
         SELECT baseline_id, baseline_version, last_row, stats FROM tcm.feature_baseline
         WHERE data_id = %s AND feature_set = %s AND model_sha256 = %s AND is_current
@@ -154,6 +159,7 @@ def load_baseline(conn, fset: str, sha: str, base_path: Path) -> dict:
 
 
 def save_baseline(conn, cur: dict, stats: dict, last_row: int, events: list) -> None:
+    """판정 묶음 뒤 정상 기준값을 저장한다. 기준값 버전이 바뀌었으면(새 제품 등록 등) 새 행으로 남기고 이전 행은 내린다"""
     ver = stats.get("baseline_version", cur["baseline_version"])
     if ver != cur["baseline_version"]:
         conn.execute("UPDATE tcm.feature_baseline SET is_current = false, updated_at = now() WHERE baseline_id = %s",
@@ -184,6 +190,7 @@ def fetch_raw(conn, lo: int, hi: int) -> pd.DataFrame:
 
 
 def insert_judgments(conn, rows: list[dict], run_of: dict[str, int]) -> int:
+    """판정 행들을 judgment에 넣는다 (운영 실행이 있는 분야만, 같은 코일·스탠드 중복은 건너뜀). 넣은 수를 돌려준다"""
     n = 0
     with conn.cursor() as cur:
         data = [(run_of[r["domain"]], r["domain"], r["coil_id"], r["stand"], r["roll_id"], r["score"], r["prob"],
@@ -273,6 +280,7 @@ def step(conn, cache: ModelCache) -> bool:
 
 
 def main() -> None:
+    """코일 판정기 본체: DB에 붙어 재생 위치를 따라 코일 묶음을 판정 → 저장 → 경보를 반복한다. 설정 오류면 기다렸다가 다시 확인"""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     signal.signal(signal.SIGTERM, _on_term)
     cache = ModelCache()

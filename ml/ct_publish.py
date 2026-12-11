@@ -22,11 +22,13 @@ def tag_of(ct: dict) -> str:
 
 
 def _metric(m: dict, test: str) -> dict:
+    """CT 지표(한 분야)를 서버 등록 형식(range·threshold·TP·FN·FP·recall·오경보/1000)으로 바꾼다"""
     return {"range": f"DS5 {test} (CT 채점, 학습에 없는 주)", "threshold": m["thr"], "TP": m["TP"], "FN": m["FN"],
             "FP": m["FP"], "recall": m["recall"], "false_alarm_per_1000_normal": m["FA_per_1000"]}
 
 
 def build_meta(ct: dict) -> dict:
+    """CT metrics.json → 서버 등록용 정보(분야별 지표·게이트). 게이트 탈락 모델은 거부한다"""
     if not ct.get("gate_pass"):
         raise ValueError(f"{ct.get('version')}는 게이트 탈락이라 서버에 올리지 않습니다")
     metrics, gate = {}, {}

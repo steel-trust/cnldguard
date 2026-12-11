@@ -36,9 +36,11 @@ WEEK_LANDED = Asset(name="coldguard_week_landed", uri="file:///srv/coldguard/mod
     tags=["coldguard", "mlops", "ct"],
 )
 def coldguard_week_ingest():
+    """주간 적재 DAG: 파일 5를 4주로 나눠 한 번에 한 주씩 넣고, 재학습 DAG를 깨우는 Asset 이벤트를 낸다"""
 
     @task.short_circuit
     def check_next_week():
+        """다음에 넣을 주차를 정한다. 4주차까지 다 들어왔으면 건너뜀"""
         store = get_current_context()["params"]["store"]
         p = MODEL_STORE / store / "landing.json"
         landed = json.loads(p.read_text())["weeks"] if p.exists() else []
@@ -50,6 +52,7 @@ def coldguard_week_ingest():
 
     @task(outlets=[WEEK_LANDED])
     def land_next_week(nxt: dict):
+        """파일 5에서 그 주차 행 범위를 store 폴더에 기록하고 도착 목록(landing.json)을 갱신한다"""
         store, w = nxt["store"], nxt["week"]
         src = TRAIN_DIR / "tcm5_dataset_5.csv"
         with open(src) as f:

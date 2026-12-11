@@ -63,6 +63,7 @@ GATE_RULES = [("recall", ">="), ("false_alarm_per_1000_normal", "<="), ("FN", "<
 
 
 def labels(df: pd.DataFrame) -> pd.DataFrame:
+    """원본 정답 열(Anomaly_*)을 분야별 0/1 정답 4열로 묶는다 (스탠드 중 하나라도 이상이면 1)"""
     anom = [c for c in df.columns if c.startswith("Anomaly_")]
     y = df[anom].apply(lambda c: c.astype(str).str.strip().str.lower().map(
         {"true": 1, "false": 0, "1": 1, "0": 0, "1.0": 1, "0.0": 0}))
@@ -72,6 +73,7 @@ def labels(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def read_csv(spec: str) -> tuple[int, pd.DataFrame]:
+    """'번호=경로' 형식으로 CSV를 읽는다. 파일 6은 QA 전용이라 거부한다"""
     fid, path = spec.split("=", 1)
     fid = int(fid)
     if fid == 6:
@@ -83,6 +85,7 @@ def read_csv(spec: str) -> tuple[int, pd.DataFrame]:
 
 
 def sha256(p: Path) -> str:
+    """파일 sha256 (1MB씩 읽음)"""
     h = hashlib.sha256()
     with open(p, "rb") as f:
         for b in iter(lambda: f.read(1 << 20), b""):
@@ -92,6 +95,7 @@ def sha256(p: Path) -> str:
 
 def evaluate(eval_df: pd.DataFrame, stats: dict, models: dict, thresholds: dict, batch: int,
              feature_set: str = "fs_v3", bundle: dict | None = None) -> dict:
+    """판정기와 같은 순서·묶음으로 피처 → 예측 → 분야별 TP·FN·FP·재현율·오경보/1000을 계산한다. 보류는 놓친 것으로 셈"""
     fs = FEATURE_SETS[feature_set]
     y = labels(eval_df)
     raw = eval_df.drop(columns=[c for c in eval_df.columns if c.startswith("Anomaly_")])
@@ -121,6 +125,7 @@ def evaluate(eval_df: pd.DataFrame, stats: dict, models: dict, thresholds: dict,
 
 
 def gate_check(base: dict | None, cand: dict) -> dict:
+    """게이트: 분야마다 비교 기준보다 재현율 >=, 오경보/1000 <=, 놓침 <= 이면 통과. 기준이 없으면 탈락"""
     base = base or {}
     checks = []
     for key, op in GATE_RULES:
@@ -131,6 +136,7 @@ def gate_check(base: dict | None, cand: dict) -> dict:
 
 
 def log_mlflow(name: str, params: dict, metrics: dict, files: list[Path]) -> str | None:
+    """MLFLOW_TRACKING_URI가 있으면 평가 결과를 MLflow 실행으로 남기고 run_id를 돌려준다"""
     if not os.getenv("MLFLOW_TRACKING_URI"):
         return None
     import mlflow
@@ -148,6 +154,7 @@ def log_mlflow(name: str, params: dict, metrics: dict, files: list[Path]) -> str
 
 
 def main() -> None:
+    """명령줄: 외부(데이터팀) 모델을 sha256 확인 후 열어 파일 5로 평가하고 게이트 결과를 metrics.json으로 저장한다"""
     ap = argparse.ArgumentParser(description="외부(데이터팀) 모델 평가 + 게이트")
     ap.add_argument("--model", required=True)
     ap.add_argument("--sha256", required=True, help="등록할 sha256 (다르면 열지 않음)")

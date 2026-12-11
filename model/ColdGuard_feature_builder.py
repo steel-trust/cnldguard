@@ -18,6 +18,7 @@ FEATURES = ([f'red_z_{s}' for s in ST] + ['red_t2', 'red_dev', 'red_ratio12_z']
             + ['wr_max', 'br_max', 'el_max', 'wr_max_prev', 'br_max_prev', 'el_max_prev', 'known_product'])
 
 def add_common(df):
+    """스탠드별 입·출측 두께와 두께 감소량(dh)을 계산해 공통 컬럼으로 더한다"""
     df = df.copy()
     h = df['thickness_entry']
     for s in ST:
@@ -33,6 +34,7 @@ def add_common(df):
 def X_of(df, s, with_force=False):
     # 정상 예측식의 입력 16개 (+ 베어링은 실측 압연력 1개 추가)
     # 이름: red = 압하율, ys = 항복강도, th = 판 두께, ten = 장력, diam = 롤 지름, mil = 롤 주행거리(mileage)
+    """스탠드 s의 정상 예측식 입력(로그 변환한 운전 조건 16개, 베어링은 실측 압연력 1개 추가)"""
     X = pd.DataFrame({
         'h_in': np.log(df[f'h_in_{s}']), 'h_out': np.log(df[f'h_out_{s}']),
         'red': np.log(df[f'reduction_{s}']), 'dh': np.log(df[f'dh_{s}']),
@@ -48,10 +50,12 @@ def X_of(df, s, with_force=False):
 
 def group_stats(values, keys):
     # 그룹별 평균(mean)·표준편차(std)·개수(count)
+    """그룹별 평균·표준편차·개수"""
     return values.groupby(keys).agg(['mean', 'std', 'count'])
 
 def fit_stats(df):
     # df = 학습 정상 코일만 넣는다. S = stats(통계 묶음)
+    """학습 정상 코일로 정상 기준(통계 묶음 S)을 만든다: 압하율 예측식, 제품·강종별 잔차 통계, 등록 제품(정상 30코일 이상)"""
     n = df['product'].value_counts()
     S = {'products': set(n[n >= MIN_COILS].index)}     # 정상 코일 30개 이상인 제품 = known_product 1
 
@@ -86,6 +90,7 @@ def fit_stats(df):
     return S
 
 def red_z(df, S):
+    """스탠드별 압하율이 정상 예측값에서 벗어난 정도(z 점수)"""
     rcols = [f'reduction_{s}' for s in ST]
     expected = S['red_model'].predict(df[SPEC])
     e = df[rcols].to_numpy() - expected
@@ -94,6 +99,7 @@ def red_z(df, S):
 
 def calibrate(res, df, st):
     # cal = calibrated(보정된 값). 제품별 보정(P) → 없으면 강종(ys_entry)별(G) → 그것도 없으면 보정 없음
+    """잔차를 제품별 통계로 보정한다. 제품 통계가 없으면 강종별, 그것도 없으면 보정 없이"""
     P = st['prod'][st['prod']['count'] >= MIN_COILS]
     G = st['grade'][st['grade']['count'] >= MIN_COILS]
     mean = df['product'].map(P['mean']).fillna(df['grade'].map(G['mean'])).fillna(0)
@@ -101,6 +107,7 @@ def calibrate(res, df, st):
     return (res - mean) / std
 
 def make_features(df, S):
+    """정상 기준 S로 판정 피처를 만든다 (분야별: 압하 T²·편차, 작업롤·베어링 잔차, 전기 전력비 등)"""
     f = red_z(df, S)          # f = 만들고 있는 파생 컬럼 표 (features)
 
     # Reduction

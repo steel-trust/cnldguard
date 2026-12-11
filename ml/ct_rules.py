@@ -60,6 +60,7 @@ def next_round(weeks_landed: int, done, weeks: int = WEEKS):
 
 
 def sha256_of(path) -> str:
+    """파일 sha256 (1MB씩 읽음)"""
     import hashlib
     h = hashlib.sha256()
     with open(path, "rb") as f:

@@ -106,6 +106,7 @@ def _normal_model_inputs(df: pd.DataFrame, s: int, with_force: bool) -> np.ndarr
 
 
 def _load(stats: Mapping[str, Any] | str | bytes) -> dict:
+    """정상 기준(stats)을 dict로. JSON 문자열·바이트로 오면 풀어서 돌려준다"""
     return json.loads(stats) if isinstance(stats, (str, bytes)) else stats
 
 
@@ -113,7 +114,9 @@ def _load(stats: Mapping[str, Any] | str | bytes) -> dict:
 # 1) 학습 통계(기준선) 만들기 — 최초 1회 / 재학습 때만 실행
 # ===========================================================================
 def _calibrate(res, product, grade, table):
+    """잔차를 제품별 평균·표준편차로 보정한다. 제품 통계가 없으면 강종별, 그것도 없으면 보정 없이(평균 0, 표준편차 1)"""
     def lookup(t, keys, i):
+        """통계 표 t에서 키(제품·강종)마다 i번째 값(0=평균, 1=표준편차)을 찾는다. 없으면 NaN"""
         return keys.map(lambda k: t[k][i] if k in t else np.nan).astype(float)
     m = lookup(table["prod"], product, 0).fillna(lookup(table["grade"], grade, 0)).fillna(0.)
     sd = lookup(table["prod"], product, 1).replace(0, np.nan).fillna(lookup(table["grade"], grade, 1).replace(0, np.nan)).fillna(1.)
@@ -137,6 +140,7 @@ def fit_stats(train_normal: pd.DataFrame, t2_stands: int = 5) -> dict:
         if y.isna().any().any() or y.ne(0).any().any(): raise ValueError("fit_stats에는 정상 코일만 입력")
 
     def group_table(values: pd.Series, keys: pd.Series) -> dict:
+        """그룹(제품·강종)별 평균·표준편차·개수 표. 정상 코일이 MIN_COILS개 미만인 그룹은 뺀다"""
         g = values.groupby(keys).agg(["mean", "std", "count"])
         g = g[g["count"] >= MIN_COILS]
         return {str(k): [float(r["mean"]), float(r["std"]), int(r["count"])] for k, r in g.iterrows()}
@@ -174,6 +178,7 @@ def fit_stats(train_normal: pd.DataFrame, t2_stands: int = 5) -> dict:
     rr = (ratio_e - ratio_e.mean()) / ratio_e.std(ddof=1)
     S["red"] = {}
     def red_table(values):
+        """잔차 값으로 제품별·강종별 통계 표를 함께 만든다"""
         v = pd.Series(values, index=df.index)
         return {"prod": group_table(v, df["product"]), "grade": group_table(v, df["grade"])}
     for j in ST:
@@ -271,6 +276,7 @@ def build_features(
     product, grade = d["product"], d["grade"]
 
     def lookup(table: Mapping[str, list], keys: pd.Series, i: int) -> pd.Series:
+        """통계 표에서 키마다 i번째 값을 찾는다. 없으면 NaN"""
         return keys.map(lambda k: table[k][i] if k in table else np.nan).astype(float)
 
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -434,6 +440,7 @@ def to_judgment_rows(feat: pd.DataFrame, dec: pd.DataFrame, stats: Mapping[str, 
     parts = []
 
     def add(domain, stand, dec_col, score_col, thr, feat_cols):
+        """분야·스탠드 하나의 판정 결과(결정·점수·근거 피처)를 판정 행으로 추가한다"""
         fx = f[feat_cols].round(6)
         js = [json.dumps({**{k: (None if pd.isna(v) else float(v)) for k, v in row.items()},
                           **{k: (common[k].iat[i].item() if hasattr(common[k].iat[i], "item") else common[k].iat[i])

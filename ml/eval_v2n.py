@@ -24,6 +24,7 @@ OUT = Path("/srv/coldguard/models/v10n")
 
 
 def run(fs, raw, bundle, batch=100):
+    """판정기와 같은 100코일 묶음으로 피처 세트 fs를 돌려 예측과 피처를 모은다"""
     thr = bundle["thresholds"]
     S, preds, feats = fs.initial_state(), [], []
     for i in range(0, len(raw), batch):
@@ -35,6 +36,7 @@ def run(fs, raw, bundle, batch=100):
 
 
 def score(pred, y, mask=None):
+    """분야별 TP·FN·FP·재현율·오경보/1000 (mask로 구간 제한 가능, 보류는 놓친 것으로 셈)"""
     m = np.ones(len(y), bool) if mask is None else mask
     out, any_alarm = {}, np.zeros(len(y), bool)
     normal = (y.sum(axis=1) == 0).to_numpy()
@@ -51,6 +53,7 @@ def score(pred, y, mask=None):
 
 
 def main():
+    """같은 v10 모델로 fs_v2와 fs_v2n을 파일 5에 한 번 채점해 게이트로 비교한다"""
     meta = json.load(open(V10.parent / "metrics.json"))
     ct_rules.check_sha256(V10, meta["sha256"])
     bundle = joblib.load(V10)

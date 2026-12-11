@@ -8,12 +8,14 @@ import numpy as np, cv2, onnxruntime as ort
 class Detector:
     """ONNX 모델 하나를 감싸서, 사진 한 장 → 상자 목록을 돌려줌 (RT-DETR, YOLO 공통 출력)"""
     def __init__(self, onnx_path, kind, imgsz=640, threads=None):
+        """ONNX 모델을 CPU로 연다. kind: 'yolo' 또는 'rtdetr', imgsz: 모델 입력 크기(640), threads: CPU 스레드 수"""
         so = ort.SessionOptions()
         if threads: so.intra_op_num_threads = threads
         self.sess = ort.InferenceSession(str(onnx_path), so, providers=['CPUExecutionProvider'])
         self.inp, self.kind, self.s = self.sess.get_inputs()[0].name, kind, imgsz
 
     def _prep(self, img):
+        """사진을 모델 입력으로 바꾼다. YOLO는 비율 유지 + 회색 여백, RT-DETR은 640×640으로 늘림. 원래 좌표로 되돌릴 배율·여백(meta)도 돌려준다"""
         h, w = img.shape[:2]; s = self.s
         if self.kind == 'rtdetr':                       # RT-DETR: 640×640으로 늘림 (Ultralytics와 같은 방식)
             x = cv2.resize(img, (s, s)); meta = (s / w, s / h, 0, 0)

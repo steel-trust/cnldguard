@@ -66,6 +66,7 @@ FONT_CANDIDATES = [
 
 
 def font(size):
+    """영상 글자용 한글 글꼴을 찾아 연다. 없으면 기본 글꼴"""
     for f in FONT_CANDIDATES:
         if Path(f).exists():
             try:
@@ -85,6 +86,7 @@ def find_root(p: Path) -> Path:
 
 
 def read_boxes(label_path: Path):
+    """CR7-DET YOLO 라벨 파일(클래스 cx cy w h, 0~1)을 사진 픽셀 상자 목록으로 읽는다"""
     out = []
     if not label_path.exists():
         return out
@@ -98,6 +100,7 @@ def read_boxes(label_path: Path):
 
 
 def load_gray(path: Path):
+    """사진을 흑백으로 읽고 TILE(400) 크기로 맞춘다. 못 읽으면 None"""
     im = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
     if im is None:
         return None
@@ -128,6 +131,7 @@ def clean_tile(im, boxes):
 
 # ── 긴 강판 만들기 ─────────────────────────────────────────────────────────
 def build_strip(root: Path, rows: int, defect_every: float, rng: random.Random, linear_allow=None, linear_share=None):
+    """CR7-DET 사진을 이어 붙여 영상 한 바퀴 길이의 긴 강판 이미지를 만든다. 결함 사진과 결함을 지운 사진을 섞고, 결함 위치(강판 좌표)도 돌려준다"""
     imgs = sorted((root / "image").glob("*.jpg"))
     by_cls = {c[1]: [] for c in CLASSES}
     clean_pool = []
@@ -196,6 +200,7 @@ def build_strip(root: Path, rows: int, defect_every: float, rng: random.Random, 
 
 # ── 프레임 그리기 ──────────────────────────────────────────────────────────
 def background():
+    """강판 양옆 롤러 테이블 무늬가 있는 배경 화면"""
     bg = np.zeros((H, W, 3), np.uint8)
     bg[:] = (14, 20, 28)
     # 판 양쪽 롤러 테이블 무늬
@@ -206,6 +211,7 @@ def background():
 
 
 def main():
+    """명령줄 인자를 받아 시뮬레이션 영상(mp4)과 이벤트 파일(json)을 만든다"""
     ap = argparse.ArgumentParser()
     ap.add_argument("--cr7", required=True, help="CR7-DET 압축을 푼 폴더 (image/, label/ 이 들어 있는 곳 또는 그 위)")
     ap.add_argument("--out", default="web/public/media", help="결과 폴더")
@@ -296,6 +302,7 @@ def main():
     AI_COL = (255, 214, 0)
 
     def ai_visible(tr, t):
+        """AI 확정 상자를 영상 시각 t에 보여 줄지 (반복 재생 경계를 넘는 경우 포함)"""
         te = tr["confirm_t"] % a.seconds
         if tr["confirm_t"] < 0:          # 앞 바퀴에서 확정 → 영상 처음부터 보이고, 끝무렵 같은 시각부터 다시 보인다
             return t >= te or t < a.seconds / 2
