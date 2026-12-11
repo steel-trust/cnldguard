@@ -2,6 +2,8 @@
 scikit-learn==1.9.0
 catboost==1.2.10
 numpy
-pandas
+pandas==3.1.*
+# Airflow(재학습)에서 만든 pkl에 pandas 문자열 열이 pyarrow 형식으로 들어간다 → 없으면 v13 등을 못 연다 (Airflow 이미지와 같은 버전)
+pyarrow==25.0.1
 joblib
 psycopg[binary]==3.2.*
