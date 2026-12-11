@@ -62,6 +62,8 @@ services:
     build: ./web
     ports:
       - "8080:80"            # 브라우저: http://localhost:8080 (같은 네트워크의 다른 PC는 http://<이 PC IP>:8080)
+    volumes:
+      - ./downloads:/srv/downloads:ro   # 앱 설치 파일(APK). git 밖, 서버에 scp로 올린다 → /downloads/, /apk
     depends_on:
       - api
 

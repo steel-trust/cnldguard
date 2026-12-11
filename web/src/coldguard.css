@@ -159,6 +159,9 @@ body:has(.mvp-login,.mvp-shell) {margin:0;background:#08111b;}
 }
 @media(hover:hover){.mvp-login-card .mvp-primary:not(:disabled):hover {border-color:#bfe3ff;box-shadow:inset 0 1px 0 #ffffff2e,0 0 0 4px #7cc4ff33,0 14px 30px -12px #1b74b6;}}
 .mvp-login-card .mvp-primary:disabled {filter:saturate(.5) brightness(.85);}
+.cg-app-download {display:flex;align-items:center;justify-content:center;gap:7px;padding:10px;border-radius:12px;border:1px dashed var(--mvp-border);color:var(--mvp-muted);font-size:13px;font-weight:600;text-decoration:none;transition:color .18s,border-color .18s;}
+@media(hover:hover){.cg-app-download:hover {color:var(--mvp-accent);border-color:var(--mvp-accent);}}
+.cg-app-download:focus-visible {outline:2px solid var(--mvp-accent);outline-offset:2px;}
 
 .mvp-login .mvp-demo-item {border:1px solid var(--mvp-border);background:var(--mvp-panel2);border-radius:12px;}
 .mvp-login .mvp-demo-item.selected {background:var(--cg-active);color:var(--mvp-accent);border-color:var(--mvp-accent);box-shadow:inset 3px 0 var(--mvp-accent);}
