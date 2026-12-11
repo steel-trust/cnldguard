@@ -12,7 +12,9 @@
   (현장 대시보드에는 넣지 않음: 모델 교체는 파이프라인 엔지니어의 일). 2시간 응답 없으면 Reject
 - 학습은 별도 프로세스(ml/ct_weekly.py): 회차마다 메모리를 비우기 위해
 - 결과: models/<store>/, MLflow 실험·등록 모델 coldguard-<store> (v10 @production 에서 시작, 통과 = @candidate,
-  승인 시 @production 이동). DB·판정기(worker)는 건드리지 않는다
+  승인 시 @production 이동)
+- 서버 반영 (deploy_to_server): 승인된 모델 파일 + 지표 숫자만 운영 서버로 보내 등록·전환 (scripts/publish_ct_model.sh)
+  .env의 DEPLOY_SERVER가 비어 있으면 건너뜀. 서버 판정기는 sha256을 확인하고 새 모델로 판정. 되돌리기는 대시보드 모델 관리
 """
 from __future__ import annotations
 
@@ -114,6 +116,14 @@ def coldguard_ct_weekly():
     def promote(r: dict):
         _ct(["--promote", r["version"], "--dir", r["store"]])
 
+    @task
+    def deploy_to_server(r: dict):
+        if not os.getenv("DEPLOY_SERVER"):
+            print("■ DEPLOY_SERVER 비어 있음 → 서버 반영 건너뜀 (맥 MLflow·state.json만 바뀜)")
+            return
+        subprocess.run(["bash", "/scripts/publish_ct_model.sh", r["store"], r["version"]], check=True,
+                       stderr=subprocess.STDOUT, env={**os.environ, "ML_PATH": str(ML_DIR)})
+
     @task(trigger_rule="none_failed")
     def summary(r: dict):
         state = json.loads((MODEL_STORE / r["store"] / "state.json").read_text())
@@ -125,8 +135,9 @@ def coldguard_ct_weekly():
     run = which_round()
     r = retrain_and_score(run)
     p = promote(r)
-    gate_passed(r) >> approval >> p
-    p >> summary(r)
+    d = deploy_to_server(r)
+    gate_passed(r) >> approval >> p >> d
+    d >> summary(r)
 
 
 coldguard_ct_weekly()

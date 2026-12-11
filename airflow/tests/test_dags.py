@@ -33,6 +33,14 @@ def test_ct_dag_order_and_human_approval(bag):
     assert d.max_active_runs == 1                                        # 회차가 겹쳐 돌면 안 됨
 
 
+def test_ct_dag_deploys_only_after_promote(bag):
+    """서버 반영은 사람 승인 → 운영 교체(promote) 뒤에만. 승인 없이 서버로 가는 길이 없어야 한다"""
+    t = bag.get_dag("coldguard_ct_weekly").task_dict
+    assert "deploy_to_server" in t
+    assert t["deploy_to_server"].upstream_task_ids == {"promote"}
+    assert "summary" in t["deploy_to_server"].downstream_task_ids
+
+
 def test_ct_dag_starts_on_week_asset(bag):
     """주 데이터 적재 DAG가 내보내는 신호(asset)와 CT DAG가 기다리는 신호가 같은 이름이어야 자동 시작"""
     ingest, ct = bag.get_dag("coldguard_week_ingest"), bag.get_dag("coldguard_ct_weekly")
