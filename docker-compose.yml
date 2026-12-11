@@ -185,8 +185,12 @@ services:
       AIRFLOW_CONN_COLDGUARD_ML: '{"conn_type": "postgres", "host": "db", "port": 5432, "schema": "coldguard", "login": "coldguard_ml", "password": "${ML_DB_PASSWORD}"}'
       MLFLOW_TRACKING_URI: http://mlflow:5000
       MODEL_STORE: /srv/coldguard/models
+      # 승인된 CT 모델을 운영 서버로 (deploy_to_server). 맥 .env에서만 지정, 비우면 서버 반영 안 함
+      DEPLOY_SERVER: ${DEPLOY_SERVER:-}
     volumes:
       - ./airflow/dags:/opt/airflow/dags:ro
+      # 배포 전용 키 폴더 (안에 id 파일 하나). 맥에서만 DEPLOY_KEY_DIR 지정. 기본은 빈 폴더
+      - ${DEPLOY_KEY_DIR:-./deploy/no-key}:/opt/airflow/deploy-key:ro
       - ./demo:/demo:ro
       - ./scripts:/scripts:ro
       - ./models:/srv/coldguard/models          # 모델 저장소 (git 밖)
