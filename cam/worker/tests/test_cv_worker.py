@@ -61,9 +61,10 @@ def test_same_scratch_next_coil_reuses_origin_without_tracing():
     calls.clear()
     rows = judge(2001, detect, mem)
     assert {s for s, _ in calls} == {5}                      # S5 두 장만 봄
-    assert [(r["stand"], r["decision"]) for r in rows] == [(5, "watch")]
+    assert [(r["stand"], r["decision"]) for r in rows] == [(5, "watch"), (4, "watch"), (3, "inspect")]
     f = rows[0]["features"]
     assert f["origin_stands"] == [3] and f["origin_reused"] == [3]
+    assert [r["features"]["from_memory"] for r in rows] == [False, True, True]   # 원인 스탠드 경보가 이어진다
 
 
 def test_origin_not_reused_after_a_gap():
@@ -96,6 +97,49 @@ def test_without_memory_behaves_as_before():
     calls.clear()
     judge(2001, detect, None)
     assert {s for s, _ in calls} == {5, 4, 3, 2}
+
+
+# ---------- 인접 긁힘 구별 (12/11 CV팀 수정) ----------
+NEAR = [113, 0, 123, 200, 0.7]          # SCRATCH(중심 105)와 13px 떨어진 나란한 긁힘
+
+
+def test_parallel_scratch_upstream_is_not_the_same_scratch():
+    """S4에 바로 옆(중심 9px 넘게) 다른 긁힘만 있으면, 상자가 겹쳐도 같은 긁힘이 아님 → 원인 S5"""
+    detect, _ = fake_detect({5: [SCRATCH], 4: [[105, 0, 125, 200, 0.7]]})   # 중심 115(10px), 상자 겹침 50%
+    rows = W.judge_coil(coil_id=7, row_num=2000, detect=detect, start_row=2000, sec_per_coil=2.0, duration=420.0)
+    by = {r["stand"]: r["decision"] for r in rows}
+    assert by[5] == "inspect" and by[4] == "normal"
+
+
+def test_two_adjacent_scratches_get_their_own_origin():
+    detect, _ = fake_detect({5: [SCRATCH, NEAR], 4: [SCRATCH, NEAR], 3: [NEAR]})
+    rows = W.judge_coil(coil_id=7, row_num=2000, detect=detect, start_row=2000, sec_per_coil=2.0, duration=420.0)
+    by = {r["stand"]: r for r in rows}
+    assert by[5]["features"]["origin_stands"] == [3, 4]
+    assert by[4]["decision"] == "inspect" and by[3]["decision"] == "inspect"
+    per = sorted((round((g["x1"] + g["x2"]) / 2), g["origin"]) for g in by[5]["features"]["scratches"])
+    assert per == [(105, 4), (118, 3)]                       # 긁힘마다 원인을 따로 남김
+
+
+def test_memory_not_reused_for_neighbor_scratch():
+    """앞 코일 긁힘과 13px 떨어진 새 긁힘은 원인을 이어 쓰지 않고 거슬러 봄"""
+    mem = {}
+    detect, _ = fake_detect({5: [SCRATCH], 4: [SCRATCH], 3: [SCRATCH]})
+    judge(2000, detect, mem)
+    detect, calls = fake_detect({5: [NEAR], 4: [NEAR]})
+    rows = judge(2001, detect, mem)
+    assert 4 in {s for s, _ in calls}
+    f = rows[0]["features"]
+    assert f["origin_stands"] == [4] and f["origin_reused"] == []
+
+
+def test_many_scratches_one_inference_per_camera():
+    """긁힘이 3개여도 카메라마다 사진 2장만 본다 (쪼갠 만큼 느려지지 않게)"""
+    a, b, c = [100, 0, 110, 200, 0.6], [130, 0, 140, 200, 0.6], [160, 0, 170, 200, 0.6]
+    detect, calls = fake_detect({5: [a, b, c], 4: [a, b, c], 3: [b, c], 2: [c]})
+    rows = W.judge_coil(coil_id=7, row_num=2000, detect=detect, start_row=2000, sec_per_coil=2.0, duration=420.0)
+    assert sorted(calls) == sorted([(s, t) for s in (5, 4, 3, 2, 1) for t in (0.0, 0.2)])
+    assert sorted(g["origin"] for g in rows[0]["features"]["scratches"]) == [2, 3, 4]
 
 
 # ---------- 모델 확인 ----------

@@ -14,6 +14,8 @@ from conftest import _connect
 
 D = 5
 BOX = [{'x1': 100, 'x2': 140, 'score': 0.61}]
+SCR = [{'x1': 100, 'x2': 111, 'y1': 0, 'y2': 200, 'score': 0.61, 'origin': 3, 'reused': False},
+       {'x1': 130, 'x2': 142, 'y1': 0, 'y2': 200, 'score': 0.55, 'origin': 5, 'reused': True}]
 
 
 def _put(conn, run, row, stand, decision, score, origin):
@@ -21,7 +23,8 @@ def _put(conn, run, row, stand, decision, score, origin):
         """INSERT INTO tcm.judgment (run_id, domain, coil_id, stand, score, prob, decision, features)
            SELECT %s, 'surface', coil_id, %s, %s, %s, %s, %s FROM tcm.coil WHERE data_id = %s AND row_num = %s""",
         (run, stand, score, score, decision,
-         json.dumps({'camera': f'surf{stand}', 't': 12.4, 'boxes': BOX if score else [], 'origin_stands': origin}), D, row))
+         json.dumps({'camera': f'surf{stand}', 't': 12.4, 'boxes': BOX if score else [], 'origin_stands': origin,
+                     'scratches': SCR if origin else []}), D, row))
 
 
 @pytest.fixture(scope='module')
@@ -70,6 +73,16 @@ def test_coil_shape_has_origin_and_stands(surface, login, goto):
     assert [s['stand'] for s in c['stands']] == [2, 3, 4, 5]
     s3 = next(s for s in c['stands'] if s['stand'] == 3)
     assert s3['decision'] == 'inspect' and s3['boxes'] == BOX and s3['judgment_id']
+
+
+def test_coil_has_scratches_with_position_and_origin(surface, login, goto):
+    """인접 긁힘 구별(12/11): 대시보드가 긁힘을 따로 그릴 수 있게 긁힘별 위치·원인"""
+    goto(130)
+    by = {c['row_num']: c for c in coils(login('operator01'))['items']}
+    c95, c120 = by[95], by[120]
+    assert c95['scratches'] == [{'x1': 100, 'x2': 111, 'y1': 0, 'y2': 200, 'score': 0.61, 'origin': 3, 'reused': False},
+                                {'x1': 130, 'x2': 142, 'y1': 0, 'y2': 200, 'score': 0.55, 'origin': 5, 'reused': True}]
+    assert c120['scratches'] == []
 
 
 def test_other_domain_engineer_is_forbidden(surface, login):
