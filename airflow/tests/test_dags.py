@@ -37,7 +37,10 @@ def test_ct_dag_deploys_only_after_promote(bag):
     """서버 반영은 사람 승인 → 운영 교체(promote) 뒤에만. 승인 없이 서버로 가는 길이 없어야 한다"""
     t = bag.get_dag("coldguard_ct_weekly").task_dict
     assert "deploy_to_server" in t
-    assert t["deploy_to_server"].upstream_task_ids == {"promote"}
+    up = t["deploy_to_server"].upstream_task_ids
+    assert "promote" in up                                   # 운영 교체 뒤에만
+    assert up <= {"promote", "retrain_and_score"}            # 재학습 결과(버전 이름)만 받아 쓴다. 승인을 건너뛰는 길 없음
+    assert t["promote"].upstream_task_ids >= {"approve_candidate"}
     assert "summary" in t["deploy_to_server"].downstream_task_ids
 
 
