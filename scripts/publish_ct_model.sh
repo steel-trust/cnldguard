@@ -33,4 +33,4 @@ cp "$SRC/model.pkl" "$BASE" "$TMP/"
 tar -C "$TMP" -cf - model.pkl meta.json fs_v2_state_b0.json \
   | "${SSH[@]}" "$DEPLOY_SERVER" "mkdir -p $APP/models/$TAG && tar -xf - -C $APP/models/$TAG"
 "${SSH[@]}" "$DEPLOY_SERVER" "cd $APP && bash scripts/register_published_model.sh $TAG"
-echo "■ 서버 반영 완료: 운영 모델 $TAG (대시보드 '모델 관리'에서 확인·되돌리기)"
+echo "■ 서버 반영 완료: 운영 모델 $TAG (되돌리기는 Airflow·MLflow 쪽에서. 대시보드는 판정 결과로 확인)"
