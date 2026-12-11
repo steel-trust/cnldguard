@@ -431,6 +431,23 @@ def alarm_detail(alarm_id: int, user: dict = Depends(current_user)):
     return {'alarm': alarm_row(r), 'trend': trend, 'actions': acts}
 
 
+# ---------- 작업롤 현재 상태 (스탠드별 RUL) ----------
+@app.get('/api/rolls/current', tags=['작업롤'], summary='스탠드별 지금 장착된 작업롤과 남은 코일 수(RUL): 재생 위치의 마지막 코일 기준')
+def rolls_current(user: dict = Depends(current_user)):
+    """RUL은 경보가 아니라 롤의 상태다. 경보 목록(최근 N건·담당 분야)에서 읽으면 작업롤 경보가 없거나
+    목록 밖으로 밀린 스탠드는 비어 보이므로, 측정값(coil_stand)에서 바로 계산한다 (tcm.roll_status_asof, 미래 차단)"""
+    upto = replay.current()
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT stand, roll_id, roll_campaign, coils_since_install, mileage_km, km_per_coil, rul_coils
+               FROM tcm.roll_status_asof(%s::smallint, %s) ORDER BY stand""", (DATA_ID, upto)).fetchall()
+    items = [{'stand': r['stand'], 'roll_id': r['roll_id'], 'roll_campaign': r['roll_campaign'],
+              'coils_since_install': r['coils_since_install'], 'mileage_km': _f(r['mileage_km']),
+              'km_per_coil': _f(r['km_per_coil']), 'mileage_limit_km': MILEAGE_LIMIT, 'rul': r['rul_coils']}
+             for r in rows]
+    return {'row_num': upto, 'items': items}
+
+
 # ---------- 표면 카메라 ----------
 @app.get('/api/surface/coils', tags=['표면'], summary='표면 카메라 5대 판정: 재생 위치까지, 최신 코일부터 (원인 스탠드·스탠드별 AI 상자)')
 def surface_coils(limit: int = Query(20, ge=1, le=200), user: dict = Depends(current_user)):

@@ -1240,7 +1240,7 @@ function StandSidePanel({stand,alarms,user,connected,onClose,onOpenAlarm,onOpenS
   const status=!connected?'pending':stand.status||'pending';
   const openCount=alarms.filter(a=>!a.status||a.status==='open').length;
   const prob=latest?.summary?.prob??stand.prob;
-  const rul=rulOf(latest);
+  const rul=stand?.rul??rulOf(latest);
   const decision=latest?.summary?.decision;
   return <>
     <div className="mvp-drawer-backdrop" onMouseDown={onClose} aria-hidden="true"/>
@@ -1254,7 +1254,7 @@ function StandSidePanel({stand,alarms,user,connected,onClose,onOpenAlarm,onOpenS
       </header>
       <div className="mvp-drawer-body">
         <section className="mvp-drawer-summary" aria-label="스탠드 요약">
-          <div><small>작업롤 ID</small><b>{latest?.roll?.roll_id??stand.roll??'—'}</b></div>
+          <div><small>작업롤 ID</small><b>{stand.roll??latest?.roll?.roll_id??'—'}</b></div>
           <div><small>이상 확률</small><b className={prob!=null&&prob>=0.5?'hi':''}>{prob==null?'—':`${(Number(prob)*100).toFixed(1)}%`}</b></div>
           <div><small>최근 판정</small><b>{decision?DECISION_LABEL[decision]||decision:'—'}</b></div>
           <div><small>남은 코일 (RUL)</small><b>{rul==null?'—':`${fmtNum(rul)}코일`}</b></div>
@@ -1334,6 +1334,8 @@ export default function MvpDashboard() {
   },[]);
   const [cameraStatus,setCameraStatus]=useState({state:'no_signal'});
   const [alarms,setAlarms]=useState([]);
+  // 스탠드별 지금 장착된 작업롤·RUL (/api/rolls/current). 경보와 상관없이 재생 위치 기준으로 항상 채워진다
+  const [rollNow,setRollNow]=useState({});
   const [nextBefore,setNextBefore]=useState(null);
   const [loadingMore,setLoadingMore]=useState(false);
   const [approvals,setApprovals]=useState([]);
@@ -1427,7 +1429,7 @@ export default function MvpDashboard() {
   const logout=useCallback(async()=>{
     try{await api('/auth/logout',{method:'POST'});}catch{}
     clearBootId();
-    seenAlarmIdsRef.current=null;setStandPanelId(null);setRingingIds([]);setNotifIds([]);setReadNotifIds(new Set());setNotifOpen(false);
+    seenAlarmIdsRef.current=null;setRollNow({});setStandPanelId(null);setRingingIds([]);setNotifIds([]);setReadNotifIds(new Set());setNotifOpen(false);
     setSysNotices([]);setFlash(null);apiErrorRef.current='';
     setUser(null);setReplay(null);setAlarms([]);setApprovals([]);setTab('overview');
   },[setTab]);
@@ -1480,7 +1482,8 @@ export default function MvpDashboard() {
     const results=await Promise.allSettled([
       api('/health',{signal}),
       api(`/alarms?${alarmQuery.toString()}`,{signal}),
-      api('/camera/status',{signal})
+      api('/camera/status',{signal}),
+      api('/rolls/current',{signal})
     ]);
     if(signal?.aborted)return;
     if(results[0].status==='fulfilled')setHealth(results[0].value);
@@ -1509,6 +1512,12 @@ export default function MvpDashboard() {
         return [...rows,...old.filter(item=>!freshIds.has(item.alarm_id))];
       });
       setNextBefore(v.next_before??null);
+    }
+    if(results[3].status==='fulfilled'){
+      // 예전 서버(404)면 그대로 두고 경보의 롤 정보로 대신한다
+      const byStand={};
+      for(const r of results[3].value?.items||[])if(r?.stand!=null)byStand[`S${r.stand}`]=r;
+      setRollNow(byStand);
     }
     if(results[2].status==='fulfilled'){
       setCameraStatus(results[2].value || {state:'no_signal'});
@@ -1734,10 +1743,14 @@ export default function MvpDashboard() {
     const related=alarms.filter(a=>Number(a.stand)===i+1);
     const latest=related[0];
     // RUL·작업롤은 작업롤 경보에만 있다. 가장 최근 경보가 베어링·전기·표면이면 RUL이 사라지지 않게, 롤 정보가 있는 가장 최근 경보에서 읽는다
+    // 서버가 주는 현재 롤 상태(/api/rolls/current)를 먼저 쓴다: 작업롤 경보가 없거나 최근 목록 밖으로 밀린 스탠드도 RUL이 나온다
     const withRoll=related.find(a=>a?.roll?.roll_id!=null||rulOf(a)!=null);
+    const now=rollNow[id];
+    const nowRul=now?.rul==null?null:Number(now.rul);
     const activeCount=related.filter(a=>a.status!=='done').length;
-    return {id,roll:withRoll?.roll?.roll_id||null,status:activeCount?'warning':'pending',
-      speed:null,prob:latest?.summary?.prob??null,rul:rulOf(withRoll),test_active:false,
+    return {id,roll:now?.roll_id??withRoll?.roll?.roll_id??null,status:activeCount?'warning':'pending',
+      speed:null,prob:latest?.summary?.prob??null,rul:Number.isFinite(nowRul)?nowRul:rulOf(withRoll),
+      coilsSinceInstall:now?.coils_since_install??null,mileageKm:now?.mileage_km??null,rulLive:now!=null,test_active:false,
       alarmCount:related.length,activeAlarmCount:activeCount,latestAlarm:latest||null};
   });
   const selectedStandSummary=standSummaries.find(x=>x.id===selectedStand)||standSummaries[0];
@@ -1979,9 +1992,13 @@ export default function MvpDashboard() {
             <article {...kpiLink(()=>openStandAlarms(selectedStand.slice(1)))} title="이 스탠드 경보 목록으로"><small>관련 경보</small><strong>{selectedStandSummary?.alarmCount||0}</strong><span>현재 재생 위치 기준 · 목록 보기 →</span></article>
             <article><small>최근 판정</small><strong>{selectedStandSummary?.latestAlarm?.summary?.decision||'—'}</strong><span>{selectedStandSummary?.latestAlarm?.summary?.model_name||'판정 데이터 없음'}</span></article>
             {selectedStandSummary?.roll
-              ?<article {...kpiLink(()=>openRoll(selectedStandSummary.roll,selectedStand.slice(1)))} title="작업롤 현황으로"><small>작업롤 ID</small><strong>{selectedStandSummary.roll}</strong><span>최근 경보 기준 · 롤 현황 →</span></article>
+              ?<article {...kpiLink(()=>openRoll(selectedStandSummary.roll,selectedStand.slice(1)))} title="작업롤 현황으로"><small>작업롤 ID</small><strong>{selectedStandSummary.roll}</strong><span>{selectedStandSummary.rulLive?'현재 장착 롤':'최근 경보 기준'} · 롤 현황 →</span></article>
               :<article><small>작업롤 ID</small><strong>—</strong><span>최근 경보 기준</span></article>}
-            <article><small>남은 코일 수 (RUL)</small><strong>{selectedStandSummary?.rul!=null?`${fmtNum(selectedStandSummary.rul)}코일`:'—'}</strong><span>{selectedStandSummary?.rul!=null?'롤숍 교체 계획 참고':'판정 결과에 RUL 값 없음'}</span></article>
+            <article><small>남은 코일 수 (RUL)</small><strong>{selectedStandSummary?.rul!=null?`${fmtNum(selectedStandSummary.rul)}코일`:'—'}</strong><span>{selectedStandSummary?.rul!=null
+              ?(selectedStandSummary.rulLive&&selectedStandSummary.coilsSinceInstall!=null
+                ?`장착 후 ${fmtNum(selectedStandSummary.coilsSinceInstall)}코일 · ${selectedStandSummary.mileageKm!=null?`${Number(selectedStandSummary.mileageKm).toFixed(1)}/120 km`:'롤숍 교체 계획 참고'}`
+                :'롤숍 교체 계획 참고')
+              :selectedStandSummary?.rulLive?'장착 직후라 아직 계산 전':'RUL 정보 없음'}</span></article>
           </div>
           {selectedStandSummary?.latestAlarm?<AlarmTable alarms={alarms.filter(a=>Number(a.stand)===Number(selectedStand.slice(1)))} onDetail={setSelectedAlarm} onRefresh={refresh} user={user} onOpenRoll={openRoll}/>:<p className="mvp-empty">현재 재생 위치까지 이 스탠드에 연결된 경보가 없습니다.</p>}
           <div className="cg-action-row">
