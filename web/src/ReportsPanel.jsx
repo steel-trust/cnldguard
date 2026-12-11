@@ -1,15 +1,26 @@
-// 분석 리포트 탭: 기존 API(경보 목록 · 경보 상세 · 판정 상세)만으로 만드는 4가지 산출물
-//  1) 분야·스탠드별 요약 지표   2) 경보·조치 이력 보고서
-//  3) 경보별 판정 점수 추세 + 추세선   4) 하중-토크 산점도 (분야 구분 + 회귀선)
-// 내려받기: CSV(엑셀용 UTF-8 BOM) · PNG(차트) · 인쇄/PDF(브라우저 인쇄 창)
+// 분석 리포트 탭 (산출물): 서버 집계 API(/api/reports/summary) 한 번으로 만드는 리포트 모음
+//  01 핵심 요약 · 분야·스탠드별 요약 지표(직전 기간 대비 ▲▼)   02 경보·조치 이력
+//  03 경보별 판정 점수 추세 + 추세선   04 하중-토크 산점도   05 오판 사유 분석
+//  06 모델(규칙 버전)별 비교   07 롤 수명·교체 리포트
+// 내려받기: 엑셀 한 파일(.xlsx, 시트별) · CSV · PNG(차트) · 인쇄/PDF. 결과는 탭을 옮겨도 유지되고, 조건은 링크로 공유한다.
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Download, FileSpreadsheet, Image as ImageIcon, Printer, RefreshCw} from 'lucide-react';
+import {Download, FileSpreadsheet, Image as ImageIcon, Link2, Printer, RefreshCw, Sheet} from 'lucide-react';
+import {buildXlsx} from './xlsx.js';
 
 const DOMAIN_COLORS = {workroll:'#4c9dff', bearing:'#ffad33', electrical:'#b48cff', reduction:'#2ec9a0'};
 const DOMAIN_ORDER = ['workroll','bearing','electrical','reduction'];
 const STANDS = ['1','2','3','4','5'];
-const LIMIT_OPTIONS = [100, 200, 500];
-const CONCURRENCY = 4;
+// 기간: 코일 1개 = 가상 2분 → 12시간 = 360코일
+const PERIODS = [
+  {key: 'shift', label: '최근 근무조 (12시간)', coils: 360},
+  {key: 'day', label: '최근 24시간', coils: 720},
+  {key: 'week', label: '최근 7일', coils: 5040},
+  {key: 'all', label: '전체 재생 구간', coils: null},
+  {key: 'custom', label: '직접 지정', coils: null},
+];
+const SIM_BASE_MS = Date.parse('2026-12-01T06:00:00+09:00');
+const SIM_STEP_MS = 2 * 60 * 1000;
+const RUL_WARN = 50;   // 남은 코일이 이 값 이하인 롤은 핵심 요약에서 따로 알린다
 
 /* ---------------- 공통 유틸 ---------------- */
 const num = v => { const n = Number(v); return Number.isFinite(n) ? n : null; };
@@ -128,56 +139,66 @@ export async function mapLimit(items, limit, fn, onEach, signal) {
   return out;
 }
 
-/* ---------------- 데이터 불러오기 ---------------- */
-async function loadReportData({api, domain, stand, limit, signal, onProgress}) {
-  const alarms = [];
-  let before = null, truncated = false;
-  onProgress({phase: '경보 목록', done: 0, total: limit});
-  while (alarms.length < limit) {
-    const q = new URLSearchParams({limit: '100'});
-    if (domain !== 'all') q.set('domain', domain);
-    if (before != null) q.set('before', String(before));
-    const v = await api(`/alarms?${q.toString()}`, {signal});
-    const rows = Array.isArray(v?.items) ? v.items : Array.isArray(v?.alarms) ? v.alarms : [];
-    for (const a of rows) if (stand === 'all' || standKey(a.stand) === stand) alarms.push(a);
-    before = v?.next_before ?? null;
-    onProgress({phase: '경보 목록', done: Math.min(alarms.length, limit), total: limit});
-    if (!rows.length || before == null) break;
+/* ---------------- 기간 · 링크 ---------------- */
+export const rowToLocal = row => {
+  const d = new Date(SIM_BASE_MS + SIM_STEP_MS * row + 9 * 3600 * 1000);   // KST 벽시계
+  return d.toISOString().slice(0, 16);
+};
+export const localToRow = v => {
+  const t = Date.parse(`${v}:00+09:00`);
+  return Number.isFinite(t) ? Math.round((t - SIM_BASE_MS) / SIM_STEP_MS) : null;
+};
+const simLabel = row => (row == null ? '—' : rowToLocal(row).replace('T', ' '));
+
+// 기간 키 → 행 범위 (null이면 서버 기본값: 재생 시작 ~ 현재 위치)
+export function periodRange(period, replay, custom) {
+  const upto = num(replay?.row_num), start = num(replay?.start_row);
+  if (period === 'custom') {
+    const lo = localToRow(custom.from), hi = localToRow(custom.to);
+    return {from: lo, to: hi};
   }
-  if (alarms.length > limit) { alarms.length = limit; truncated = true; }
-  else if (before != null) truncated = true;
+  const p = PERIODS.find(x => x.key === period);
+  if (!p?.coils || upto == null) return {from: null, to: null};
+  return {from: Math.max(start ?? 0, upto - p.coils + 1), to: upto};
+}
 
-  onProgress({phase: '경보 상세 · 조치 이력', done: 0, total: alarms.length});
-  const details = await mapLimit(alarms, CONCURRENCY, a => api(`/alarms/${a.alarm_id}`, {signal}),
-    d => onProgress({phase: '경보 상세 · 조치 이력', done: d, total: alarms.length}), signal);
+// 링크 공유: #st/reports?d=bearing&s=3&p=day(&f=..&t=..)
+export function readReportQuery() {
+  const h = window.location.hash || '';
+  const i = h.indexOf('?');
+  if (!h.startsWith('#st/reports') || i < 0) return null;
+  const q = new URLSearchParams(h.slice(i + 1));
+  const out = {domain: q.get('d') || 'all', stand: q.get('s') || 'all', period: q.get('p') || 'day'};
+  if (out.period === 'custom') { out.from = num(q.get('f')); out.to = num(q.get('t')); }
+  return out;
+}
+function writeReportQuery(params) {
+  const q = new URLSearchParams({d: params.domain, s: params.stand, p: params.period});
+  if (params.period === 'custom' && params.from != null && params.to != null) { q.set('f', String(params.from)); q.set('t', String(params.to)); }
+  const hash = `#st/reports?${q.toString()}`;
+  if (window.location.hash !== hash) window.history.replaceState(window.history.state, '', hash);
+  return `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`;
+}
 
-  const jobs = [];
-  alarms.forEach((a, i) => {
-    const jid = details[i]?.alarm?.latest?.judgment_id ?? a?.latest?.judgment_id;
-    if (jid != null) jobs.push({i, jid});
-  });
-  onProgress({phase: '판정 근거 · 측정값', done: 0, total: jobs.length});
-  const judgments = await mapLimit(jobs, CONCURRENCY, j => api(`/judgments/${j.jid}`, {signal}),
-    d => onProgress({phase: '판정 근거 · 측정값', done: d, total: jobs.length}), signal);
+// 탭을 옮겨도 결과가 남도록 화면 밖(모듈)에 마지막 결과를 둔다. 로그아웃·다른 계정이면 버린다
+let LAST = null;
 
-  const records = alarms.map((a, i) => ({
-    alarm: {...a, ...(details[i]?.alarm || {})},
-    actions: Array.isArray(details[i]?.actions) ? details[i].actions : [],
-    trend: Array.isArray(details[i]?.trend) ? details[i].trend : [],
-    judgment: null,
-  }));
-  jobs.forEach((j, k) => { if (judgments[k]) records[j.i].judgment = judgments[k]; });
-  return {records, truncated, loadedAt: new Date()};
+/* ---------------- 데이터 불러오기 ---------------- */
+async function loadReportData({api, domain, stand, from, to, signal}) {
+  const q = new URLSearchParams();
+  if (domain !== 'all') q.set('domain', domain);
+  if (stand !== 'all') q.set('stand', stand);
+  if (from != null) q.set('from_row', String(from));
+  if (to != null) q.set('to_row', String(to));
+  const v = await api(`/reports/summary?${q.toString()}`, {signal});
+  if (!v || !Array.isArray(v.alarms)) throw new Error('리포트 응답 형식이 맞지 않습니다. 서버(API)가 최신 버전인지 확인하세요.');
+  return {...v, loadedAt: new Date()};
 }
 
 /* ---------------- 지표 계산 ---------------- */
-function buildAlarmRows(records, L) {
-  return records.map(({alarm: a, actions, trend}) => {
-    const acts = actions.slice().sort((x, y) => Date.parse(x.created_at) - Date.parse(y.created_at));
-    const firstAct = acts[0];
-    const closing = acts.find(x => x.action_type === 'resolve' || x.action_type === 'false_alarm');
-    const last = acts[acts.length - 1];
-    const s = a.summary || {};
+function buildAlarmRows(alarms, L) {
+  return alarms.map(a => {
+    const s = a.summary || {}, rp = a.report || {};
     return {
       alarm_id: a.alarm_id,
       domain: a.domain,
@@ -186,23 +207,28 @@ function buildAlarmRows(records, L) {
       target: a.roll?.roll_id != null ? `롤 ${a.roll.roll_id}` : standKey(a.stand) ? `S${standKey(a.stand)}` : (a.group_key || ''),
       roll_id: a.roll?.roll_id ?? '',
       coils_since_install: num(a.roll?.coils_since_install),
+      rul: num(a.roll?.rul),
       status: a.status,
       status_label: L.STATUS_LABEL[a.status] || a.status || '',
       decision_label: L.DECISION_LABEL[s.decision] || s.decision || '',
       score: num(s.score),
       prob: num(s.prob),
+      threshold: num(s.threshold),
       model: s.model_name || '',
       rule_version: s.rule_version || '',
+      first_row: num(a.first?.row_num),
       first_sim: a.first?.sim_time || '',
       latest_sim: a.latest?.sim_time || '',
       created_at: a.created_at || '',
-      ack_min: firstAct ? minutesBetween(a.created_at, firstAct.created_at) : null,
-      close_min: closing ? minutesBetween(a.created_at, closing.created_at) : null,
-      last_action: last ? (L.ACTION_LABEL[last.action_type] || last.action_type) : '',
-      false_alarm: acts.some(x => x.action_type === 'false_alarm'),
-      replaced: acts.some(x => x.action_type === 'replace_request'),
-      action_count: acts.length,
-      trend_n: trend.length,
+      ack_min: num(rp.ack_min),
+      close_min: num(rp.close_min),
+      last_action: rp.last_action ? (L.ACTION_LABEL[rp.last_action] || rp.last_action) : '',
+      false_alarm: !!rp.false_alarm,
+      false_reason: rp.false_reason || '',
+      false_by: rp.false_by || '',
+      false_at: rp.false_at || '',
+      replaced: !!rp.replaced,
+      action_count: rp.action_count ?? 0,
     };
   });
 }
@@ -225,6 +251,62 @@ function buildSummary(rows, coils) {
       close_med: median(rs.map(r => r.close_min)),
     };
   });
+}
+
+// 직전 같은 길이 기간의 분야별 집계 → 요약 표와 같은 모양
+function buildPrevious(previous) {
+  if (!previous) return null;
+  const by = previous.by_domain || {};
+  const mk = keys => {
+    const t = keys.reduce((a, d) => {
+      const x = by[d] || {};
+      a.count += x.count || 0; a.closed += x.closed || 0; a.false_alarm += x.false_alarm || 0; a.replaced += x.replaced || 0;
+      return a;
+    }, {count: 0, closed: 0, false_alarm: 0, replaced: 0});
+    return {...t, false_ratio: t.closed ? t.false_alarm / t.closed : null, per1000: previous.coils ? (t.count / previous.coils) * 1000 : null};
+  };
+  const out = {all: mk(DOMAIN_ORDER), range: previous};
+  for (const d of DOMAIN_ORDER) out[d] = mk([d]);
+  return out;
+}
+
+// ▲▼ 증감 표시. worseUp=true면 늘어난 게 나쁜 쪽(빨강)
+function Delta({now, prev, pctMode = false, worseUp = true}) {
+  if (now == null || prev == null || !Number.isFinite(now) || !Number.isFinite(prev)) return null;
+  const d = now - prev;
+  if (Math.abs(d) < 1e-9) return <em className="mvp-report-delta flat">직전과 같음</em>;
+  const up = d > 0, bad = up === worseUp;
+  const text = pctMode ? `${(Math.abs(d) * 100).toFixed(1)}%p` : fmt(Math.abs(d), Number.isInteger(d) ? 0 : 2);
+  return <em className={`mvp-report-delta ${bad ? 'bad' : 'good'}`} title="직전 같은 길이 기간 대비">{up ? '▲' : '▼'} {text}</em>;
+}
+
+// 핵심 요약 문장 (화면 · 인쇄 · 엑셀 공통)
+function buildInsights({rows, summary, prev, falseAlarm, rolls, L}) {
+  const out = [];
+  const all = summary.find(s => s.key === 'all');
+  if (!rows.length) return ['이 기간·범위에는 경보가 없습니다.'];
+  let line = `경보 ${all.count.toLocaleString('ko-KR')}건${all.per1000 != null ? ` (1,000코일당 ${fmt(all.per1000, 2)}건)` : ''}`;
+  if (prev?.all) {
+    const d = all.count - prev.all.count;
+    line += d === 0 ? ', 직전 같은 기간과 같습니다.' : `, 직전 같은 기간보다 ${Math.abs(d).toLocaleString('ko-KR')}건 ${d > 0 ? '늘었습니다' : '줄었습니다'} (${prev.all.count.toLocaleString('ko-KR')} → ${all.count.toLocaleString('ko-KR')}).`;
+  } else line += '.';
+  out.push(line);
+  const cells = [];
+  for (const st of STANDS) for (const d of DOMAIN_ORDER) {
+    const n = rows.filter(r => r.stand === st && r.domain === d).length;
+    if (n) cells.push({st, d, n});
+  }
+  cells.sort((a, b) => b.n - a.n);
+  if (cells.length) out.push(`경보가 가장 많은 곳은 S${cells[0].st} ${L.DOMAIN_LABEL[cells[0].d]}입니다 (${cells[0].n}건, 전체의 ${pct(cells[0].n / rows.length)}).`);
+  if (all.closed) {
+    const top = falseAlarm.reasons[0];
+    out.push(`조치 완료 ${all.closed}건 중 정상·오판은 ${all.false_alarm}건(${pct(all.false_ratio)})입니다${top && top.reason !== '(사유 없음)' ? `. 가장 많은 사유는 '${top.reason}'(${top.count}건)입니다` : ''}.`);
+  } else out.push(`조치가 끝난 경보가 아직 없습니다 (미확인 ${all.open}건).`);
+  const risky = rolls.filter(r => r.rul != null && r.rul <= RUL_WARN);
+  if (all.replaced || risky.length) {
+    out.push(`교체 요청 ${all.replaced}건${risky.length ? `, 남은 코일 ${RUL_WARN}개 이하 롤 ${risky.length}개 (${risky.slice(0, 4).map(r => `S${r.stand} 롤 ${r.roll_id}: ${r.rul}코일`).join(', ')}${risky.length > 4 ? ' 외' : ''})` : ''}.`);
+  }
+  return out;
 }
 
 /* ---------------- 차트 ---------------- */
@@ -342,13 +424,18 @@ const StandBarChart = React.forwardRef(function StandBarChart({rows, labels}, re
 });
 
 /* ---------------- 화면 ---------------- */
-function DlButton({icon: Icon = Download, children, ...props}) {
-  return <button type="button" className="mvp-report-dl" {...props}><Icon size={15} aria-hidden="true"/>{children}</button>;
+// count를 주면 이름 옆에 건수 배지를 붙인다 ("경보 목록 CSV (6)" 대신 [경보 목록 CSV  6])
+function DlButton({icon: Icon = Download, count, children, ...props}) {
+  return <button type="button" className="mvp-report-dl" {...props}><Icon size={15} aria-hidden="true"/>{children}
+    {count != null && <span className="mvp-report-count" aria-label={`${count.toLocaleString('ko-KR')}건`}>{count.toLocaleString('ko-KR')}</span>}</button>;
 }
 
 // domain·stand를 props로 받으면 화면 전체가 같이 쓰는 분야·스탠드 필터와 연동된다 (없으면 이 패널 혼자 관리)
 export default function ReportsPanel({api, user, replay, labels, domain: domainProp, onDomainChange, stand: standProp, onStandChange, onOpenAlarm}) {
   const L = labels;
+  const userKey = user?.username || '';
+  const cached = LAST && LAST.user === userKey ? LAST : null;
+  const linkQuery = useMemo(() => readReportQuery(), []);
   const [domainLocal, setDomainLocal] = useState(() => {
     const ds = Array.isArray(user?.domains) ? user.domains : user?.domain ? [user.domain] : [];
     return ds.length === 1 ? ds[0] : 'all';
@@ -358,43 +445,77 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
   const setDomain = onDomainChange ?? setDomainLocal;
   const stand = standProp ?? standLocal;
   const setStand = onStandChange ?? setStandLocal;
-  const [limit, setLimit] = useState(200);
-  const [data, setData] = useState(null);
-  const [progress, setProgress] = useState(null);
+  const [period, setPeriod] = useState(() => linkQuery?.period || cached?.period || 'day');
+  const [custom, setCustom] = useState(() => {
+    if (linkQuery?.period === 'custom' && linkQuery.from != null && linkQuery.to != null) return {from: rowToLocal(linkQuery.from), to: rowToLocal(linkQuery.to)};
+    if (cached?.custom) return cached.custom;
+    const upto = num(replay?.row_num) ?? 2000;
+    return {from: rowToLocal(Math.max(num(replay?.start_row) ?? 0, upto - 719)), to: rowToLocal(upto)};
+  });
+  const [data, setData] = useState(() => cached?.data || null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [trendAlarmId, setTrendAlarmId] = useState(null);
+  const [notice, setNotice] = useState('');
+  const [trendAlarmId, setTrendAlarmId] = useState(() => cached?.trendAlarmId ?? null);
+  const [trendDetail, setTrendDetail] = useState(null);
+  const [trendBusy, setTrendBusy] = useState(false);
   const [scatterAll, setScatterAll] = useState(false);
   const controllerRef = useRef(null);
   const barRef = useRef(null), trendRef = useRef(null), scatterRef = useRef(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (override) => {
+    const p = {domain, stand, period, custom, ...(override || {})};
+    const range = periodRange(p.period, replay, p.custom);
+    if (p.period === 'custom' && (range.from == null || range.to == null || range.from > range.to)) {
+      setError('직접 지정 기간의 시작·끝을 확인하세요 (시작이 끝보다 앞이어야 합니다).');
+      return;
+    }
     controllerRef.current?.abort();
     const controller = new AbortController();
     controllerRef.current = controller;
-    setError(''); setProgress({phase: '준비', done: 0, total: 1});
+    setError(''); setNotice(''); setBusy(true);
     try {
-      const result = await loadReportData({api, domain, stand, limit, signal: controller.signal, onProgress: setProgress});
-      if (!controller.signal.aborted) { setData({...result, domain, stand, limit}); setTrendAlarmId(null); }
+      const result = await loadReportData({api, domain: p.domain, stand: p.stand, from: range.from, to: range.to, signal: controller.signal});
+      if (controller.signal.aborted) return;
+      const next = {...result, domain: p.domain, stand: p.stand, period: p.period};
+      setData(next); setTrendAlarmId(null); setTrendDetail(null);
+      LAST = {user: userKey, data: next, period: p.period, custom: p.custom, trendAlarmId: null};
+      writeReportQuery({domain: p.domain, stand: p.stand, period: p.period, from: result.range?.from_row, to: result.range?.to_row});
     } catch (e) {
       if (e?.name !== 'AbortError') setError(e?.message || '데이터를 불러오지 못했습니다.');
     } finally {
-      if (controllerRef.current === controller) setProgress(null);
+      if (controllerRef.current === controller) setBusy(false);
     }
-  }, [api, domain, stand, limit]);
+  }, [api, domain, stand, period, custom, replay, userKey]);
 
-  useEffect(() => () => controllerRef.current?.abort(), []);
+  // 공유 링크로 들어오면 그 조건으로 한 번 자동 조회
+  const linkLoadedRef = useRef(false);
+  useEffect(() => {
+    if (linkLoadedRef.current || !linkQuery) return;
+    linkLoadedRef.current = true;
+    if (linkQuery.domain && linkQuery.domain !== domain) setDomain(linkQuery.domain);
+    if (linkQuery.stand && linkQuery.stand !== stand) setStand(linkQuery.stand);
+    const same = cached?.data && cached.data.domain === linkQuery.domain && cached.data.stand === linkQuery.stand && cached.period === linkQuery.period
+      && (linkQuery.period !== 'custom' || (cached.data.range?.from_row === linkQuery.from && cached.data.range?.to_row === linkQuery.to));
+    if (!same) load({domain: linkQuery.domain, stand: linkQuery.stand, period: linkQuery.period,
+      custom: linkQuery.period === 'custom' && linkQuery.from != null ? {from: rowToLocal(linkQuery.from), to: rowToLocal(linkQuery.to)} : custom});
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const coils = useMemo(() => {
-    const row = num(replay?.row_num), start = num(replay?.start_row);
-    return row != null && start != null && row >= start ? row - start + 1 : null;
-  }, [replay?.row_num, replay?.start_row]);
+  // 화면을 떠나면 진행 중인 조회를 멈춘다 (개발 모드 StrictMode의 재마운트에서도 링크 자동 조회가 다시 돌도록 표식을 되돌림)
+  useEffect(() => () => { controllerRef.current?.abort(); linkLoadedRef.current = false; }, []);
+  useEffect(() => { if (LAST && LAST.user === userKey) LAST.trendAlarmId = trendAlarmId; }, [trendAlarmId, userKey]);
+  useEffect(() => { if (LAST && LAST.user === userKey) { LAST.period = period; LAST.custom = custom; } }, [period, custom, userKey]);
 
-  const rows = useMemo(() => (data ? buildAlarmRows(data.records, L) : []), [data, L]);
-  const summary = useMemo(() => buildSummary(rows, data?.truncated ? null : coils), [rows, coils, data?.truncated]);
-  const actionRows = useMemo(() => (data ? data.records.flatMap(({alarm: a, actions}) => actions.map(x => ({
-    alarm_id: a.alarm_id, domain_label: L.DOMAIN_LABEL[a.domain] || a.domain || '', stand: standKey(a.stand) || '',
-    action: L.ACTION_LABEL[x.action_type] || x.action_type, username: x.username || '', created_at: x.created_at || '', note: x.reason || x.memo || '',
-  }))) : []), [data, L]);
+  const coils = data && !data.truncated ? num(data.range?.coils) : null;
+  const rows = useMemo(() => (data ? buildAlarmRows(data.alarms, L) : []), [data, L]);
+  const summary = useMemo(() => buildSummary(rows, coils), [rows, coils]);
+  const prev = useMemo(() => (data && !data.truncated ? buildPrevious(data.previous) : null), [data]);
+  const actionRows = useMemo(() => (data ? data.actions.map(x => {
+    const a = rows.find(r => r.alarm_id === x.alarm_id);
+    return {alarm_id: x.alarm_id, domain_label: a?.domain_label || '', stand: a?.stand || '',
+      action: L.ACTION_LABEL[x.action_type] || x.action_type, username: x.username || '', created_at: x.created_at || '', note: x.reason || x.memo || '',
+      approval: x.approval_result === 'approved' ? '승인' : x.approval_result === 'rejected' ? '반려' : '', approver: x.approver || '', decided_at: x.decided_at || ''};
+  }) : []), [data, rows, L]);
 
   // 판정 시점 분포 (작업롤: 장착 후 몇 번째 코일에서 경보가 났나)
   const timing = useMemo(() => {
@@ -403,30 +524,31 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
     return {n: vals.length, within2: vals.length ? vals.filter(v => v <= 2).length / vals.length : null, buckets: buckets.map(([label, f]) => ({label, count: vals.filter(f).length}))};
   }, [rows]);
 
-  // 추세: 관측이 3개 이상인 경보 중 선택
-  const trendCandidates = useMemo(() => (data ? data.records.filter(r => r.trend.length >= 3)
-    .sort((a, b) => (num(b.alarm.summary?.score) ?? -Infinity) - (num(a.alarm.summary?.score) ?? -Infinity)) : []), [data]);
-  const trendRecord = trendCandidates.find(r => r.alarm.alarm_id === trendAlarmId) || trendCandidates[0] || null;
-  const trendPoints = useMemo(() => (trendRecord ? trendRecord.trend.map((t, i) => ({x: num(t.row_num) ?? i + 1, y: num(t.score)})).filter(p => p.y != null) : []), [trendRecord]);
+  // 추세: 점수가 높은 경보 순. 고르면 그 경보의 점수 추이만 따로 불러온다
+  const trendCandidates = useMemo(() => rows.slice().sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity)).slice(0, 60), [rows]);
+  const trendRow = trendCandidates.find(r => r.alarm_id === trendAlarmId) || trendCandidates[0] || null;
+  useEffect(() => {
+    if (!trendRow) { setTrendDetail(null); return undefined; }
+    if (trendDetail?.alarm_id === trendRow.alarm_id) return undefined;
+    const controller = new AbortController();
+    setTrendBusy(true);
+    api(`/alarms/${trendRow.alarm_id}`, {signal: controller.signal})
+      .then(v => { if (!controller.signal.aborted) setTrendDetail({alarm_id: trendRow.alarm_id, trend: Array.isArray(v?.trend) ? v.trend : []}); })
+      .catch(e => { if (e?.name !== 'AbortError') setTrendDetail({alarm_id: trendRow.alarm_id, trend: [], error: e?.message || '추세를 불러오지 못했습니다.'}); })
+      .finally(() => { if (!controller.signal.aborted) setTrendBusy(false); });
+    return () => controller.abort();
+  }, [api, trendRow?.alarm_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const trendPoints = useMemo(() => (trendDetail && trendDetail.alarm_id === trendRow?.alarm_id
+    ? trendDetail.trend.map((t, i) => ({x: num(t.row_num) ?? i + 1, y: num(t.score)})).filter(p => p.y != null) : []), [trendDetail, trendRow?.alarm_id]);
   const trendFit = useMemo(() => ols(trendPoints), [trendPoints]);
-  const trendThreshold = num(trendRecord?.judgment?.judgment?.threshold);
+  const trendThreshold = trendRow?.threshold ?? null;
 
-  // 산점도: 판정 원본 측정값의 하중·토크
+  // 산점도: 경보 최신 판정 코일의 하중·토크 (서버가 이미 모아 줌)
   const scatter = useMemo(() => {
     if (!data) return {series: [], points: []};
-    const points = [];
-    for (const {alarm: a, judgment} of data.records) {
-      const raw = Array.isArray(judgment?.raw) ? judgment.raw : [];
-      const st = standKey(a.stand);
-      for (const x of raw) {
-        const focus = st == null || standKey(x.stand) === st;
-        if (!scatterAll && !focus) continue;
-        const fx = num(x.force), ty = num(x.torque);
-        if (fx == null || ty == null) continue;
-        points.push({alarm_id: a.alarm_id, domain: a.domain, stand: standKey(x.stand), roll_id: x.roll_id ?? '', x: fx, y: ty, focus,
-          row_num: judgment?.judgment?.row_num ?? '', sim_time: judgment?.judgment?.sim_time ?? ''});
-      }
-    }
+    const points = (data.scatter || []).filter(p => scatterAll || p.focus).map(p => ({
+      alarm_id: p.alarm_id, domain: p.domain, stand: standKey(p.stand), roll_id: p.roll_id ?? '', x: num(p.force), y: num(p.torque), focus: !!p.focus,
+      row_num: p.row_num ?? '', sim_time: p.sim_time ?? ''})).filter(p => p.x != null && p.y != null);
     const series = DOMAIN_ORDER.map(d => {
       const pts = points.filter(p => p.domain === d);
       return {key: d, color: DOMAIN_COLORS[d], points: pts, fit: ols(pts)};
@@ -436,16 +558,7 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
 
   // 오판(정상·오판 처리) 분석: 사유 · 분야 · 스탠드별
   const falseAlarm = useMemo(() => {
-    if (!data) return {cases: [], reasons: [], byStand: [], byDomain: []};
-    const cases = [];
-    for (const {alarm: a, actions} of data.records) {
-      const fa = actions.find(x => x.action_type === 'false_alarm');
-      if (!fa) continue;
-      cases.push({alarm_id: a.alarm_id, domain: a.domain, domain_label: L.DOMAIN_LABEL[a.domain] || a.domain || '', stand: standKey(a.stand),
-        target: a.roll?.roll_id != null ? `롤 ${a.roll.roll_id}` : standKey(a.stand) ? `S${standKey(a.stand)}` : (a.group_key || ''),
-        decision: L.DECISION_LABEL[a.summary?.decision] || a.summary?.decision || '', score: num(a.summary?.score), model: a.summary?.model_name || '',
-        rule_version: a.summary?.rule_version || '', reason: (fa.reason || fa.memo || '').trim(), username: fa.username || '', created_at: fa.created_at || ''});
-    }
+    const cases = rows.filter(r => r.false_alarm).map(r => ({...r, decision: r.decision_label, reason: r.false_reason, username: r.false_by, created_at: r.false_at}));
     const reasonMap = new Map();
     for (const c of cases) { const k = c.reason.replace(/\s+/g, ' ') || '(사유 없음)'; reasonMap.set(k, (reasonMap.get(k) || 0) + 1); }
     const reasons = [...reasonMap.entries()].map(([reason, count]) => ({reason, count})).sort((a, b) => b.count - a.count);
@@ -455,18 +568,33 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
     });
     const byDomain = DOMAIN_ORDER.map(d => ({domain: d, count: cases.filter(c => c.domain === d).length}));
     return {cases, reasons, byStand, byDomain};
-  }, [data, rows, L]);
+  }, [rows]);
 
-  const scopeText = data ? `${data.domain === 'all' ? '전체 분야' : L.DOMAIN_LABEL[data.domain]} · ${data.stand === 'all' ? '전체 스탠드' : `S${data.stand}`} · 최근 경보 ${rows.length}건${data.truncated ? ` (최대 ${data.limit}건까지만 조회)` : ''}` : '';
-  const fileTag = data ? `${data.domain}_${data.stand === 'all' ? 'allstand' : `S${data.stand}`}_${stamp()}` : stamp();
+  // 모델(규칙 버전)별 비교
+  const models = useMemo(() => (data?.models || []).map(m => ({
+    ...m, domain_label: L.DOMAIN_LABEL[m.domain] || m.domain,
+    per1000: data.range?.coils ? (m.alarms / data.range.coils) * 1000 : null,
+    false_ratio: m.closed ? m.false_alarm / m.closed : null,
+  })), [data, L]);
+  const multiVersion = useMemo(() => DOMAIN_ORDER.some(d => models.filter(m => m.domain === d).length > 1), [models]);
 
-  /* ----- 내려받기 ----- */
+  // 롤 수명
+  const rolls = useMemo(() => (data?.rolls || []).map(r => ({...r, stand: standKey(r.stand)})), [data]);
+
+  const insights = useMemo(() => (data ? buildInsights({rows, summary, prev, falseAlarm, rolls, L}) : []), [data, rows, summary, prev, falseAlarm, rolls, L]);
+
+  const periodLabel = data ? (PERIODS.find(p => p.key === data.period)?.label || '') : '';
+  const rangeText = data?.range ? `${simLabel(data.range.from_row)} ~ ${simLabel(data.range.to_row)} (Row ${data.range.from_row.toLocaleString('ko-KR')}~${data.range.to_row.toLocaleString('ko-KR')}, ${data.range.coils.toLocaleString('ko-KR')}코일)` : '';
+  const scopeText = data ? `${data.domain === 'all' ? '전체 분야' : L.DOMAIN_LABEL[data.domain]} · ${data.stand === 'all' ? '전체 스탠드' : `S${data.stand}`} · ${periodLabel} ${rangeText} · 경보 ${rows.length.toLocaleString('ko-KR')}건${data.truncated ? ` (최대 ${data.max_alarms.toLocaleString('ko-KR')}건까지만 조회, 기간을 줄이세요)` : ''}` : '';
+  const fileTag = data ? `${data.domain}_${data.stand === 'all' ? 'allstand' : `S${data.stand}`}_${data.period}_${stamp()}` : stamp();
+
+  /* ----- 열 정의 (CSV · 엑셀 공통) ----- */
   const alarmColumns = [
     {label: '경보 ID', key: 'alarm_id'}, {label: '분야', key: 'domain_label'}, {label: '스탠드', value: r => (r.stand ? `S${r.stand}` : '')},
-    {label: '대상', key: 'target'}, {label: '롤 ID', key: 'roll_id'}, {label: '장착 후 코일', key: 'coils_since_install'},
+    {label: '대상', key: 'target'}, {label: '롤 ID', key: 'roll_id'}, {label: '장착 후 코일', key: 'coils_since_install'}, {label: '남은 코일(RUL)', key: 'rul'},
     {label: '상태', key: 'status_label'}, {label: '판정', key: 'decision_label'}, {label: '점수', value: r => round(r.score, 4)},
-    {label: '확률', value: r => round(r.prob, 4)}, {label: '모델', key: 'model'}, {label: '규칙 버전', key: 'rule_version'},
-    {label: '최초 발생(가상)', key: 'first_sim'}, {label: '최근 발생(가상)', key: 'latest_sim'}, {label: '경보 생성 시각', key: 'created_at'},
+    {label: '판정 기준값', value: r => round(r.threshold, 4)}, {label: '확률', value: r => round(r.prob, 4)}, {label: '모델', key: 'model'}, {label: '규칙 버전', key: 'rule_version'},
+    {label: '최초 발생 Row', key: 'first_row'}, {label: '최초 발생(가상)', key: 'first_sim'}, {label: '최근 발생(가상)', key: 'latest_sim'}, {label: '경보 생성 시각', key: 'created_at'},
     {label: '첫 조치까지(분)', value: r => round(r.ack_min, 1)}, {label: '종결까지(분)', value: r => round(r.close_min, 1)},
     {label: '마지막 조치', key: 'last_action'}, {label: '정상·오판', value: r => (r.false_alarm ? 'Y' : '')},
     {label: '교체 요청', value: r => (r.replaced ? 'Y' : '')}, {label: '조치 횟수', key: 'action_count'},
@@ -474,33 +602,110 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
   const actionColumns = [
     {label: '경보 ID', key: 'alarm_id'}, {label: '분야', key: 'domain_label'}, {label: '스탠드', value: r => (r.stand ? `S${r.stand}` : '')},
     {label: '조치', key: 'action'}, {label: '작업자', key: 'username'}, {label: '시각', key: 'created_at'}, {label: '메모·사유', key: 'note'},
+    {label: '승인 결과', key: 'approval'}, {label: '승인자', key: 'approver'}, {label: '승인 시각', key: 'decided_at'},
   ];
   const summaryColumns = [
     {label: '분야', value: r => (r.key === 'all' ? '전체' : L.DOMAIN_LABEL[r.key])}, {label: '경보 수', key: 'count'},
-    {label: '1,000코일당 경보', value: r => round(r.per1000, 2)}, {label: '미확인', key: 'open'}, {label: '조치 완료', key: 'closed'},
-    {label: '정상·오판', key: 'false_alarm'}, {label: '오판 비율(완료 대비)', value: r => round(r.false_ratio, 4)},
+    {label: '직전 기간 경보 수', value: r => prev?.[r.key]?.count ?? ''},
+    {label: '1,000코일당 경보', value: r => round(r.per1000, 2), fmt: 'dec'}, {label: '미확인', key: 'open'}, {label: '조치 완료', key: 'closed'},
+    {label: '정상·오판', key: 'false_alarm'}, {label: '오판 비율(완료 대비)', value: r => round(r.false_ratio, 4), fmt: 'pct'},
+    {label: '직전 기간 오판 비율', value: r => round(prev?.[r.key]?.false_ratio ?? null, 4), fmt: 'pct'},
     {label: '교체 요청', key: 'replaced'}, {label: '첫 조치까지 중앙값(분)', value: r => round(r.ack_med, 1)}, {label: '종결까지 중앙값(분)', value: r => round(r.close_med, 1)},
   ];
+  const falseColumns = [
+    {label: '경보 ID', key: 'alarm_id'}, {label: '분야', key: 'domain_label'}, {label: '스탠드', value: c => (c.stand ? `S${c.stand}` : '')}, {label: '대상', key: 'target'},
+    {label: '판정', key: 'decision'}, {label: '점수', value: c => round(c.score, 4)}, {label: '모델', key: 'model'}, {label: '규칙 버전', key: 'rule_version'},
+    {label: '오판 사유', key: 'reason'}, {label: '처리자', key: 'username'}, {label: '처리 시각', key: 'created_at'},
+  ];
+  const modelColumns = [
+    {label: '분야', key: 'domain_label'}, {label: '규칙 버전', key: 'rule_version'}, {label: '모델', key: 'model_name'}, {label: '운영 중', value: m => (m.is_active ? 'Y' : '')},
+    {label: '경보 수', key: 'alarms'}, {label: '1,000코일당 경보', value: m => round(m.per1000, 2), fmt: 'dec'}, {label: '조치 완료', key: 'closed'},
+    {label: '정상·오판', key: 'false_alarm'}, {label: '오판 비율(완료 대비)', value: m => round(m.false_ratio, 4), fmt: 'pct'}, {label: '교체 요청', key: 'replaced'},
+    {label: '첫 조치까지 중앙값(분)', value: m => round(m.ack_med, 1)}, {label: '평균 점수', value: m => round(m.score_avg, 4)},
+  ];
+  const rollColumns = [
+    {label: '롤 ID', key: 'roll_id'}, {label: '스탠드', value: r => (r.stand ? `S${r.stand}` : '')}, {label: '캠페인', key: 'roll_campaign'},
+    {label: '장착 Row', key: 'first_row'}, {label: '마지막 사용 Row', key: 'last_row'}, {label: '장착 후 코일', key: 'coils'},
+    {label: '마일리지(km)', value: r => round(r.mileage, 2), fmt: 'dec'}, {label: '남은 코일(RUL)', key: 'rul'}, {label: '경보 수', key: 'alarms'},
+    {label: '첫 경보 시점(장착 후 코일)', key: 'first_alarm_coils'}, {label: '교체 요청', key: 'replace_requests'}, {label: '승인', key: 'approved'},
+    {label: '요청→승인 평균(분)', value: r => round(r.approval_lead_min, 1)},
+  ];
+  const scatterColumns = [
+    {label: '경보 ID', key: 'alarm_id'}, {label: '분야', value: p => L.DOMAIN_LABEL[p.domain] || p.domain}, {label: '스탠드', value: p => (p.stand ? `S${p.stand}` : '')},
+    {label: '롤 ID', key: 'roll_id'}, {label: 'Row', key: 'row_num'}, {label: '가상 시각', key: 'sim_time'}, {label: '하중', key: 'x'}, {label: '토크', key: 'y'}, {label: '경보 스탠드', value: p => (p.focus ? 'Y' : '')},
+  ];
+  const trendColumns = [{label: 'Row', key: 'x'}, {label: '판정 점수', value: p => round(p.y, 5)}, {label: '추세선 값', value: p => (trendFit ? round(trendFit.slope * p.x + trendFit.intercept, 5) : '')}];
 
+  /* ----- 엑셀 한 파일 ----- */
+  const downloadXlsx = () => {
+    const info = [
+      {k: '보고서', v: 'ColdGuard AI 분석 리포트'},
+      {k: '분야', v: data.domain === 'all' ? '전체 분야' : L.DOMAIN_LABEL[data.domain]},
+      {k: '스탠드', v: data.stand === 'all' ? '전체' : `S${data.stand}`},
+      {k: '기간', v: `${periodLabel} · ${rangeText}`},
+      {k: '직전 비교 기간', v: data.previous ? `${simLabel(data.previous.from_row)} ~ ${simLabel(data.previous.to_row)}` : '없음 (재생 시작 전)'},
+      {k: '경보 수', v: rows.length},
+      {k: '작성', v: `${new Date().toLocaleString('ko-KR')} · ${user?.username || ''}`},
+      ...insights.map((t, i) => ({k: `핵심 요약 ${i + 1}`, v: t})),
+      {k: '참고', v: '수치는 시뮬레이션 데이터 기준이며 실제 설비 성능을 뜻하지 않습니다.'},
+    ];
+    const sheets = [
+      {name: '개요', columns: [{label: '항목', key: 'k'}, {label: '내용', key: 'v'}], rows: info},
+      {name: '요약 지표', columns: summaryColumns, rows: summary},
+      {name: '경보 목록', columns: alarmColumns, rows},
+      {name: '조치 이력', columns: actionColumns, rows: actionRows},
+      {name: '오판 사례', columns: falseColumns, rows: falseAlarm.cases},
+      {name: '모델 버전 비교', columns: modelColumns, rows: models},
+      {name: '롤 수명', columns: rollColumns, rows: rolls},
+      {name: '하중-토크', columns: scatterColumns, rows: scatter.points},
+    ];
+    if (trendPoints.length) sheets.push({name: `추세 경보${trendRow.alarm_id}`, columns: trendColumns, rows: trendPoints});
+    downloadBlob(buildXlsx(sheets), `coldguard_report_${fileTag}.xlsx`);
+  };
+
+  /* ----- 링크 복사 ----- */
+  const copyLink = async () => {
+    if (!data) return;
+    const url = writeReportQuery({domain: data.domain, stand: data.stand, period: data.period, from: data.range?.from_row, to: data.range?.to_row});
+    try { await navigator.clipboard.writeText(url); setNotice('이 조건의 링크를 복사했습니다. 받은 사람이 열면 같은 조건으로 바로 조회됩니다.'); }
+    catch { window.prompt('아래 링크를 복사하세요', url); }
+  };
+
+  /* ----- 인쇄 · PDF ----- */
   const printReport = () => {
     const svg = ref => (ref.current ? exportSvgString(ref.current) : '');
     const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
-    const table = (cols, rs) => `<table><thead><tr>${cols.map(c => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${rs.map(r => `<tr>${cols.map(c => `<td>${esc(typeof c.value === 'function' ? c.value(r) : r[c.key])}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+    const cellText = (c, r) => {
+      const v = typeof c.value === 'function' ? c.value(r) : r[c.key];
+      if (c.fmt === 'pct' && typeof v === 'number') return pct(v);
+      return v;
+    };
+    const table = (cols, rs) => `<table><thead><tr>${cols.map(c => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${rs.map(r => `<tr>${cols.map(c => `<td>${esc(cellText(c, r))}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+    const pick = (cols, labels) => cols.filter(c => labels.includes(c.label));
+    let n = 0;
+    const h = t => `<h2>${++n}. ${esc(t)}</h2>`;
     const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>ColdGuard AI 분석 보고서</title><style>
       @page{size:A4;margin:14mm} body{font-family:Pretendard,"Malgun Gothic","Apple SD Gothic Neo",sans-serif;color:#1b2530;font-size:11pt;line-height:1.5}
       h1{font-size:18pt;margin:0 0 4px} h2{font-size:13pt;margin:22px 0 8px;border-bottom:1px solid #ccd5df;padding-bottom:4px} .meta{color:#5b6b7b;font-size:9.5pt}
       table{width:100%;border-collapse:collapse;font-size:9pt;margin:6px 0} th,td{border:1px solid #d5dde6;padding:4px 6px;text-align:left} th{background:#eef3f8}
       svg{width:100%;height:auto;display:block;margin:6px 0} .note{color:#5b6b7b;font-size:9pt} section{break-inside:avoid}
+      .key{margin:14px 0 0;padding:10px 14px;border:1px solid #c9d8ea;border-left:4px solid #2f7de1;border-radius:6px;background:#f4f8fd} .key b{display:block;margin-bottom:4px} .key ol{margin:0;padding-left:18px}
     </style></head><body>
       <h1>ColdGuard AI 분석 보고서</h1>
       <div class="meta">${esc(scopeText)} · 작성 ${esc(new Date().toLocaleString('ko-KR'))} · 작성자 ${esc(user?.username || '')}</div>
-      <section><h2>1. 분야별 요약 지표</h2>${table(summaryColumns, summary)}
-      <p class="note">1,000코일당 경보는 공통 재생 구간에서 처리된 코일 수(${coils ? coils.toLocaleString('ko-KR') : '—'}) 기준이며, 경보를 최대 조회 건수까지만 불러온 경우 계산하지 않습니다. 작업롤 경보 중 장착 후 2코일 이내 발생 비율: ${pct(timing.within2)} (n=${timing.n}).</p>
+      <div class="key"><b>핵심 요약</b><ol>${insights.map(t => `<li>${esc(t)}</li>`).join('')}</ol></div>
+      <section>${h('분야별 요약 지표')}${table(pick(summaryColumns, ['분야', '경보 수', '직전 기간 경보 수', '1,000코일당 경보', '미확인', '조치 완료', '정상·오판', '오판 비율(완료 대비)', '교체 요청', '첫 조치까지 중앙값(분)']), summary)}
+      <p class="note">1,000코일당 경보는 조회 기간의 코일 수(${coils ? coils.toLocaleString('ko-KR') : '—'}) 기준입니다. ${prev ? `직전 기간: ${esc(simLabel(prev.range.from_row))} ~ ${esc(simLabel(prev.range.to_row))}.` : '직전 같은 길이 기간이 재생 시작 전이라 비교하지 않았습니다.'} 작업롤 경보 중 장착 후 2코일 이내 판정 비율: ${pct(timing.within2)} (n=${timing.n}).</p>
       ${svg(barRef)}</section>
-      ${trendRecord ? `<section><h2>2. 판정 점수 추세 — 경보 #${esc(trendRecord.alarm.alarm_id)}</h2>${svg(trendRef)}<p class="note">추세선 기울기 ${fmt(trendFit ? trendFit.slope * 100 : null, 4)} / 100 Row · R² ${fmt(trendFit?.r2, 3)} · 관측 ${trendPoints.length}개</p></section>` : ''}
-      ${scatter.points.length ? `<section><h2>3. 하중-토크 산점도</h2>${svg(scatterRef)}${table([{label: '분야', key: 'label'}, {label: '점 수', key: 'n'}, {label: '기울기', key: 'slope'}, {label: '상관계수 r', key: 'r'}, {label: 'R²', key: 'r2'}], scatter.series.map(s => ({label: L.DOMAIN_LABEL[s.key], n: s.points.length, slope: fmt(s.fit?.slope, 4), r: fmt(s.fit?.r, 3), r2: fmt(s.fit?.r2, 3)})))}<p class="note">경보가 발생한 코일의 판정 원본 측정값만 포함합니다(정상 코일 미포함).</p></section>` : ''}
-      <section><h2>4. 경보·조치 이력 (최근 ${Math.min(rows.length, 40)}건)</h2>${table(alarmColumns.filter(c => ['경보 ID', '분야', '대상', '상태', '판정', '점수', '마지막 조치', '첫 조치까지(분)', '종결까지(분)'].includes(c.label)), rows.slice(0, 40))}</section>
-      <p class="note">수치는 시뮬레이션 데이터 기준이며 실제 설비 성능을 뜻하지 않습니다.</p>
+      ${trendRow && trendPoints.length ? `<section>${h(`판정 점수 추세 — 경보 #${trendRow.alarm_id}`)}${svg(trendRef)}<p class="note">추세선 기울기 ${fmt(trendFit ? trendFit.slope * 100 : null, 4)} / 100 Row · R² ${fmt(trendFit?.r2, 3)} · 관측 ${trendPoints.length}개</p></section>` : ''}
+      ${scatter.points.length ? `<section>${h('하중-토크 산점도')}${svg(scatterRef)}${table([{label: '분야', key: 'label'}, {label: '점 수', key: 'n'}, {label: '기울기', key: 'slope'}, {label: '상관계수 r', key: 'r'}, {label: 'R²', key: 'r2'}],
+        scatter.series.map(s => ({label: L.DOMAIN_LABEL[s.key], n: s.points.length, slope: fmt(s.fit?.slope, 4), r: fmt(s.fit?.r, 3), r2: fmt(s.fit?.r2, 3)})))}</section>` : ''}
+      <section>${h('오판 사유 분석')}${falseAlarm.cases.length ? `${table([{label: '오판 사유', key: 'reason'}, {label: '건수', key: 'count'}, {label: '비중', value: r => pct(r.count / falseAlarm.cases.length)}], falseAlarm.reasons.slice(0, 10))}
+        ${table([{label: '스탠드', value: r => `S${r.stand}`}, {label: '경보', key: 'alarms'}, {label: '완료', key: 'closed'}, {label: '오판', key: 'false_alarm'}, {label: '오판 비율', value: r => pct(r.ratio)}], falseAlarm.byStand)}` : '<p class="note">이 기간에 정상·오판으로 처리된 경보가 없습니다.</p>'}</section>
+      ${models.length ? `<section>${h('모델(규칙 버전)별 비교')}${table(pick(modelColumns, ['분야', '규칙 버전', '모델', '운영 중', '경보 수', '1,000코일당 경보', '오판 비율(완료 대비)', '교체 요청', '첫 조치까지 중앙값(분)']), models)}</section>` : ''}
+      ${rolls.length ? `<section>${h(`롤 수명 · 교체 (경보 많은 순 ${Math.min(rolls.length, 15)}개)`)}${table(pick(rollColumns, ['롤 ID', '스탠드', '캠페인', '장착 후 코일', '마일리지(km)', '남은 코일(RUL)', '경보 수', '첫 경보 시점(장착 후 코일)', '교체 요청', '요청→승인 평균(분)']), rolls.slice(0, 15))}</section>` : ''}
+      <section>${h(`경보·조치 이력 (최근 ${Math.min(rows.length, 40)}건)`)}${table(pick(alarmColumns, ['경보 ID', '분야', '대상', '상태', '판정', '점수', '마지막 조치', '첫 조치까지(분)', '종결까지(분)']), rows.slice(0, 40))}</section>
+      <p class="note">수치는 시뮬레이션 데이터 기준이며 실제 설비 성능을 뜻하지 않습니다. 전체 데이터는 함께 내려받은 엑셀 파일을 참고하세요.</p>
     </body></html>`;
     const frame = document.createElement('iframe');
     frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
@@ -513,16 +718,18 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
     };
   };
 
-  const busy = progress != null;
-  const progressPct = progress ? Math.round((progress.done / Math.max(1, progress.total)) * 100) : 0;
   const all = summary.find(s => s.key === 'all');
+  const range = periodRange(period, replay, custom);
+  const minLocal = rowToLocal(num(replay?.start_row) ?? 0), maxLocal = rowToLocal(num(replay?.row_num) ?? 20004);
 
   return <section className="mvp-panel mvp-reports">
     <div className="mvp-panel-head">
       <div><span className="mvp-eyebrow">ANALYSIS · REPORTS</span><h2>분석 리포트</h2></div>
       {data && <div className="mvp-report-head-actions">
         <span className="mvp-muted">{data.loadedAt.toLocaleTimeString('ko-KR')} 기준</span>
+        <DlButton icon={Sheet} onClick={downloadXlsx} disabled={busy}>엑셀 한 파일로 받기</DlButton>
         <DlButton icon={Printer} onClick={printReport} disabled={busy}>보고서 인쇄 · PDF</DlButton>
+        <DlButton icon={Link2} onClick={copyLink} disabled={busy}>링크 복사</DlButton>
       </div>}
     </div>
 
@@ -533,27 +740,34 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
       <label>스탠드<select value={stand} onChange={e => setStand(e.target.value)} disabled={busy}>
         <option value="all">전체</option>{STANDS.map(s => <option key={s} value={s}>S{s}</option>)}
       </select></label>
-      <label>범위<select value={limit} onChange={e => setLimit(Number(e.target.value))} disabled={busy}>
-        {LIMIT_OPTIONS.map(n => <option key={n} value={n}>최근 경보 {n}건</option>)}
+      <label>기간<select value={period} onChange={e => setPeriod(e.target.value)} disabled={busy}>
+        {PERIODS.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
       </select></label>
-      <button type="submit" className="mvp-report-load" disabled={busy}><RefreshCw size={15} aria-hidden="true"/>{data ? '다시 불러오기' : '데이터 불러오기'}</button>
+      {period === 'custom' && <>
+        <label>시작 (가상 시각)<input type="datetime-local" value={custom.from} min={minLocal} max={maxLocal} onChange={e => setCustom(c => ({...c, from: e.target.value}))} disabled={busy}/></label>
+        <label>끝 (가상 시각)<input type="datetime-local" value={custom.to} min={minLocal} max={maxLocal} onChange={e => setCustom(c => ({...c, to: e.target.value}))} disabled={busy}/></label>
+      </>}
+      <button type="submit" className="mvp-report-load" disabled={busy}><RefreshCw size={15} aria-hidden="true" className={busy ? 'mvp-spin' : ''}/>{busy ? '불러오는 중…' : data ? '다시 불러오기' : '데이터 불러오기'}</button>
       {busy && <button type="button" className="mvp-report-dl" onClick={() => controllerRef.current?.abort()}>취소</button>}
+      {range.from != null && range.to != null && range.from <= range.to && <span className="mvp-report-range">Row {range.from.toLocaleString('ko-KR')}~{range.to.toLocaleString('ko-KR')} · {(range.to - range.from + 1).toLocaleString('ko-KR')}코일</span>}
     </form>
 
-    {busy && <div className="mvp-report-progress" role="status" aria-live="polite">
-      <div><span>{progress.phase}</span><b>{progress.done.toLocaleString('ko-KR')} / {progress.total.toLocaleString('ko-KR')}</b></div>
-      <div className="mvp-replay-track"><span style={{width: `${progressPct}%`}}/></div>
-    </div>}
     {error && <div className="mvp-error">{error}</div>}
+    {notice && <div className="mvp-report-notice" role="status">{notice}</div>}
 
     {!data && !busy && <div className="mvp-report-empty">
-      <b>분야 · 스탠드 · 범위를 고른 뒤 '데이터 불러오기'를 누르세요.</b>
-      <p>경보 목록과 각 경보의 조치 이력 · 점수 추이 · 판정 근거를 모아 아래 4가지 리포트를 만듭니다. 경보 200건 기준 수십 초가 걸릴 수 있습니다.</p>
-      <ul><li>분야·스탠드별 요약 지표 (표 · 막대 차트)</li><li>경보·조치 이력 보고서 (엑셀용 CSV)</li><li>경보별 판정 점수 추세 + 추세선</li><li>하중-토크 산점도 (분야 구분 + 회귀선)</li></ul>
+      <b>분야 · 스탠드 · 기간을 고른 뒤 '데이터 불러오기'를 누르세요.</b>
+      <p>서버가 기간 안의 경보·조치·측정값을 한 번에 모아 주므로 보통 1~2초면 끝납니다. 결과는 다른 탭에 다녀와도 남아 있습니다.</p>
+      <ul><li>핵심 요약 · 분야·스탠드별 요약 지표 (직전 같은 기간 대비 ▲▼)</li><li>경보·조치 이력 · 오판 사유 분석</li><li>판정 점수 추세 · 하중-토크 산점도</li><li>모델(규칙 버전)별 비교 · 롤 수명·교체 리포트</li><li>엑셀 한 파일(시트별) · 인쇄/PDF · 조건 링크 공유</li></ul>
     </div>}
 
     {data && <>
-      <p className="mvp-report-scope">{scopeText}. 경보가 발생한 코일 기준 분석이며, 정상 코일 전체를 포함한 분석은 백엔드 조회 API가 추가되면 가능합니다.</p>
+      <p className="mvp-report-scope">{scopeText}. 경보가 발생한 코일 기준 분석입니다.</p>
+
+      <div className="mvp-report-insights">
+        <b>핵심 요약</b>
+        <ol>{insights.map((t, i) => <li key={i}>{t}</li>)}</ol>
+      </div>
 
       <div className="mvp-report-grid">
         {/* 1. 요약 지표 */}
@@ -565,15 +779,15 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
             </div>
           </header>
           <div className="mvp-report-kpis">
-            <div><small>경보 수</small><b>{fmt(all?.count, 0)}</b></div>
-            <div><small>1,000코일당 경보</small><b>{fmt(all?.per1000, 2)}</b><span>{coils ? `처리 ${coils.toLocaleString('ko-KR')}코일 기준` : '재생 위치 확인 필요'}{data.truncated ? ' · 일부만 조회되어 계산 안 함' : ''}</span></div>
-            <div><small>오판 비율 (완료 대비)</small><b>{pct(all?.false_ratio)}</b><span>정상·오판 {fmt(all?.false_alarm, 0)}건</span></div>
+            <div><small>경보 수</small><b>{fmt(all?.count, 0)}</b><span>{prev ? <>직전 {fmt(prev.all.count, 0)} <Delta now={all?.count} prev={prev.all.count}/></> : '직전 기간 비교 없음'}</span></div>
+            <div><small>1,000코일당 경보</small><b>{fmt(all?.per1000, 2)}</b><span>{coils ? `${coils.toLocaleString('ko-KR')}코일 기준` : '일부만 조회되어 계산 안 함'} {prev && <Delta now={all?.per1000} prev={prev.all.per1000}/>}</span></div>
+            <div><small>오판 비율 (완료 대비)</small><b>{pct(all?.false_ratio)}</b><span>정상·오판 {fmt(all?.false_alarm, 0)}건 {prev && <Delta now={all?.false_ratio} prev={prev.all.false_ratio} pctMode/>}</span></div>
             <div><small>작업롤 장착 후 2코일 내 경보</small><b>{pct(timing.within2)}</b><span>n={timing.n} · 기획안 목표: 2코일 이내</span></div>
-            <div><small>첫 조치까지 (중앙값)</small><b>{all?.ack_med == null ? '—' : `${fmt(all.ack_med, 1)}분`}</b></div>
+            <div><small>첫 조치까지 (중앙값)</small><b>{all?.ack_med == null ? '—' : `${fmt(all.ack_med, 1)}분`}</b><span>교체 요청 {fmt(all?.replaced, 0)}건 {prev && <Delta now={all?.replaced} prev={prev.all.replaced}/>}</span></div>
           </div>
           <div className="mvp-report-split">
-            <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>분야</th><th>경보</th><th>1,000코일당</th><th>미확인</th><th>완료</th><th>오판 비율</th><th>교체 요청</th></tr></thead>
-              <tbody>{summary.map(s => <tr key={s.key} className={s.key === 'all' ? 'mvp-report-total' : ''}><td>{s.key === 'all' ? '전체' : L.DOMAIN_LABEL[s.key]}</td><td>{s.count}</td><td>{fmt(s.per1000, 2)}</td><td>{s.open}</td><td>{s.closed}</td><td>{pct(s.false_ratio)}</td><td>{s.replaced}</td></tr>)}</tbody></table></div>
+            <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>분야</th><th>경보</th><th>직전 대비</th><th>1,000코일당</th><th>미확인</th><th>완료</th><th>오판 비율</th><th>교체 요청</th></tr></thead>
+              <tbody>{summary.map(s => <tr key={s.key} className={s.key === 'all' ? 'mvp-report-total' : ''}><td>{s.key === 'all' ? '전체' : L.DOMAIN_LABEL[s.key]}</td><td>{s.count}</td><td>{prev ? <Delta now={s.count} prev={prev[s.key]?.count}/> : '—'}</td><td>{fmt(s.per1000, 2)}</td><td>{s.open}</td><td>{s.closed}</td><td>{pct(s.false_ratio)}</td><td>{s.replaced}</td></tr>)}</tbody></table></div>
             <StandBarChart ref={barRef} rows={rows} labels={L.DOMAIN_LABEL}/>
           </div>
           {timing.n > 0 && <div className="mvp-report-timing"><small>작업롤 경보 판정 시점 (장착 후 코일 수)</small>
@@ -584,37 +798,39 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
         <article className="mvp-report-card wide">
           <header><div><small>02 · ALARM LOG</small><h3>경보·조치 이력 보고서</h3></div>
             <div className="mvp-report-dls">
-              <DlButton icon={FileSpreadsheet} onClick={() => downloadCsv(`coldguard_alarms_${fileTag}.csv`, alarmColumns, rows)}>경보 목록 CSV ({rows.length})</DlButton>
-              <DlButton icon={FileSpreadsheet} onClick={() => downloadCsv(`coldguard_actions_${fileTag}.csv`, actionColumns, actionRows)}>조치 이력 CSV ({actionRows.length})</DlButton>
+              <DlButton count={rows.length} icon={FileSpreadsheet} onClick={() => downloadCsv(`coldguard_alarms_${fileTag}.csv`, alarmColumns, rows)}>경보 목록 CSV</DlButton>
+              <DlButton count={actionRows.length} icon={FileSpreadsheet} onClick={() => downloadCsv(`coldguard_actions_${fileTag}.csv`, actionColumns, actionRows)}>조치 이력 CSV</DlButton>
             </div>
           </header>
-          <p className="mvp-muted">경보마다 첫 조치까지·종결까지 걸린 시간, 마지막 조치, 오판·교체 요청 여부를 한 줄로 정리합니다. 엑셀에서 바로 열 수 있습니다.</p>
+          <p className="mvp-muted">경보마다 첫 조치까지·종결까지 걸린 시간, 마지막 조치, 오판·교체 요청 여부를 한 줄로 정리합니다. 조치 이력에는 교체 요청의 승인 결과·승인자도 들어갑니다.</p>
           <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>경보</th><th>분야</th><th>대상</th><th>상태</th><th>판정</th><th>점수</th><th>첫 조치까지</th><th>종결까지</th><th>마지막 조치</th></tr></thead>
-            <tbody>{rows.slice(0, 8).map(r => <tr key={r.alarm_id}><td>{onOpenAlarm ? <button type="button" className="mvp-text-btn" title="경보 상세 열기" onClick={() => onOpenAlarm({alarm_id: r.alarm_id, domain: r.domain})}>#{r.alarm_id}</button> : `#${r.alarm_id}`}</td><td>{r.domain_label}</td><td>{r.target || '—'}</td><td>{r.status_label}</td><td>{r.decision_label || '—'}</td><td>{fmt(r.score, 3)}</td><td>{r.ack_min == null ? '—' : `${fmt(r.ack_min, 1)}분`}</td><td>{r.close_min == null ? '—' : `${fmt(r.close_min, 1)}분`}</td><td>{r.last_action || '—'}</td></tr>)}</tbody></table></div>
-          {rows.length > 8 && <p className="mvp-muted">미리보기 8건 · 전체 {rows.length}건은 CSV로 내려받으세요.</p>}
+            <tbody>{rows.slice(0, 8).map(r => <tr key={r.alarm_id}><td>{onOpenAlarm ? <button type="button" className="mvp-text-btn" title="경보 상세 열기" onClick={() => onOpenAlarm({alarm_id: r.alarm_id, domain: r.domain})}>#{r.alarm_id}</button> : `#${r.alarm_id}`}</td><td>{r.domain_label}</td><td>{r.target}</td><td>{r.status_label}</td><td>{r.decision_label}</td><td>{fmt(r.score, 3)}</td><td>{r.ack_min == null ? '—' : `${fmt(r.ack_min, 1)}분`}</td><td>{r.close_min == null ? '—' : `${fmt(r.close_min, 1)}분`}</td><td>{r.last_action || '—'}</td></tr>)}</tbody></table></div>
+          {rows.length > 8 && <p className="mvp-muted">미리보기 8건 · 전체 {rows.length.toLocaleString('ko-KR')}건은 CSV나 엑셀로 내려받으세요.</p>}
         </article>
 
         {/* 3. 추세 */}
         <article className="mvp-report-card">
           <header><div><small>03 · TREND</small><h3>판정 점수 추세 + 추세선</h3></div>
             <div className="mvp-report-dls">
-              <DlButton icon={ImageIcon} disabled={!trendRecord} onClick={() => downloadSvgAsPng(trendRef.current, `coldguard_trend_${trendRecord?.alarm.alarm_id}_${stamp()}.png`)}>PNG</DlButton>
-              <DlButton icon={FileSpreadsheet} disabled={!trendRecord} onClick={() => downloadCsv(`coldguard_trend_${trendRecord?.alarm.alarm_id}_${stamp()}.csv`,
-                [{label: 'Row', key: 'x'}, {label: '판정 점수', value: p => round(p.y, 5)}, {label: '추세선 값', value: p => (trendFit ? round(trendFit.slope * p.x + trendFit.intercept, 5) : '')}], trendPoints)}>CSV</DlButton>
+              <DlButton icon={ImageIcon} disabled={!trendPoints.length} onClick={() => downloadSvgAsPng(trendRef.current, `coldguard_trend_${trendRow?.alarm_id}_${stamp()}.png`)}>PNG</DlButton>
+              <DlButton icon={FileSpreadsheet} disabled={!trendPoints.length} onClick={() => downloadCsv(`coldguard_trend_${trendRow?.alarm_id}_${stamp()}.csv`, trendColumns, trendPoints)}>CSV</DlButton>
             </div>
           </header>
           {trendCandidates.length ? <>
-            <label className="mvp-report-inline">경보 선택<select value={trendRecord?.alarm.alarm_id ?? ''} onChange={e => setTrendAlarmId(Number(e.target.value))}>
-              {trendCandidates.slice(0, 60).map(r => <option key={r.alarm.alarm_id} value={r.alarm.alarm_id}>#{r.alarm.alarm_id} · {L.DOMAIN_LABEL[r.alarm.domain] || r.alarm.domain} · {r.alarm.roll?.roll_id != null ? `롤 ${r.alarm.roll.roll_id}` : standKey(r.alarm.stand) ? `S${standKey(r.alarm.stand)}` : (r.alarm.group_key || '')} · 관측 {r.trend.length}</option>)}
+            <label className="mvp-report-inline">경보 선택<select value={trendRow?.alarm_id ?? ''} onChange={e => setTrendAlarmId(Number(e.target.value))}>
+              {trendCandidates.map(r => <option key={r.alarm_id} value={r.alarm_id}>#{r.alarm_id} · {r.domain_label} · {r.target} · 점수 {fmt(r.score, 3)}</option>)}
             </select></label>
-            <TrendChart ref={trendRef} points={trendPoints} fit={trendFit} threshold={trendThreshold} title={`경보 #${trendRecord?.alarm.alarm_id} 판정 점수 추세`}/>
-            <div className="mvp-report-stats">
-              <span>기울기 <b>{fmt(trendFit ? trendFit.slope * 100 : null, 4)}</b> / 100 Row</span>
-              <span>R² <b>{fmt(trendFit?.r2, 3)}</b></span>
-              <span>관측 <b>{trendPoints.length}</b>개</span>
-              <span>{trendFit ? (trendFit.slope > 0 ? '점수가 오르는 중 (악화 방향)' : '점수가 내려가는 중') : '추세 계산 불가'}</span>
-            </div>
-          </> : <p className="mvp-muted">점수 관측이 3개 이상인 경보가 없어 추세를 그릴 수 없습니다.</p>}
+            {trendBusy ? <p className="mvp-muted">점수 추이를 불러오는 중…</p>
+              : trendPoints.length >= 3 ? <>
+                <TrendChart ref={trendRef} points={trendPoints} fit={trendFit} threshold={trendThreshold} title={`경보 #${trendRow?.alarm_id} 판정 점수 추세`}/>
+                <div className="mvp-report-stats">
+                  <span>기울기 <b>{fmt(trendFit ? trendFit.slope * 100 : null, 4)}</b> / 100 Row</span>
+                  <span>R² <b>{fmt(trendFit?.r2, 3)}</b></span>
+                  <span>관측 <b>{trendPoints.length}</b>개</span>
+                  <span>{trendFit ? (trendFit.slope > 0 ? '점수가 오르는 중 (악화 방향)' : '점수가 내려가는 중') : '추세 계산 불가'}</span>
+                </div>
+              </> : <p className="mvp-muted">{trendDetail?.error || '이 경보는 점수 관측이 3개보다 적어 추세를 그릴 수 없습니다. 다른 경보를 고르세요.'}</p>}
+          </> : <p className="mvp-muted">이 기간에 경보가 없어 추세를 그릴 수 없습니다.</p>}
         </article>
 
         {/* 4. 산점도 */}
@@ -622,9 +838,7 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
           <header><div><small>04 · SCATTER</small><h3>하중-토크 산점도 (분야 구분)</h3></div>
             <div className="mvp-report-dls">
               <DlButton icon={ImageIcon} disabled={!scatter.points.length} onClick={() => downloadSvgAsPng(scatterRef.current, `coldguard_scatter_${fileTag}.png`)}>PNG</DlButton>
-              <DlButton icon={FileSpreadsheet} disabled={!scatter.points.length} onClick={() => downloadCsv(`coldguard_scatter_${fileTag}.csv`,
-                [{label: '경보 ID', key: 'alarm_id'}, {label: '분야', value: p => L.DOMAIN_LABEL[p.domain] || p.domain}, {label: '스탠드', value: p => (p.stand ? `S${p.stand}` : '')},
-                  {label: '롤 ID', key: 'roll_id'}, {label: 'Row', key: 'row_num'}, {label: '가상 시각', key: 'sim_time'}, {label: '하중', key: 'x'}, {label: '토크', key: 'y'}, {label: '경보 스탠드', value: p => (p.focus ? 'Y' : '')}], scatter.points)}>CSV</DlButton>
+              <DlButton icon={FileSpreadsheet} disabled={!scatter.points.length} onClick={() => downloadCsv(`coldguard_scatter_${fileTag}.csv`, scatterColumns, scatter.points)}>CSV</DlButton>
             </div>
           </header>
           <label className="mvp-checkbox-label mvp-report-inline"><input type="checkbox" checked={scatterAll} onChange={e => setScatterAll(e.target.checked)}/><span>같은 코일의 다른 스탠드 값도 포함 (연한 점)</span></label>
@@ -632,6 +846,7 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
             <ScatterChart ref={scatterRef} series={scatter.series} labels={L.DOMAIN_LABEL} title="하중-토크 산점도"/>
             <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>분야</th><th>점</th><th>기울기 (토크/하중)</th><th>상관계수 r</th><th>R²</th></tr></thead>
               <tbody>{scatter.series.map(s => <tr key={s.key}><td><i className="mvp-report-dot" style={{background: s.color}}/>{L.DOMAIN_LABEL[s.key]}</td><td>{s.points.length}</td><td>{fmt(s.fit?.slope, 4)}</td><td>{fmt(s.fit?.r, 3)}</td><td>{fmt(s.fit?.r2, 3)}</td></tr>)}</tbody></table></div>
+            {data.scatter_alarms < rows.length && <p className="mvp-muted">산점도는 최신 경보 {data.scatter_alarms.toLocaleString('ko-KR')}건 기준입니다.</p>}
             <p className="mvp-muted">기획안 가정: 작업롤 이상은 하중과 토크가 함께 오르고(기울기·상관 큼), 베어링 이상은 하중은 그대로이고 토크만 오릅니다(점이 세로로 퍼짐).</p>
           </> : <p className="mvp-muted">판정 원본 측정값(하중·토크)이 있는 경보가 없습니다.</p>}
         </article>
@@ -640,10 +855,7 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
         <article className="mvp-report-card wide">
           <header><div><small>05 · FALSE ALARM</small><h3>오판 사유 분석</h3></div>
             <div className="mvp-report-dls">
-              <DlButton icon={FileSpreadsheet} disabled={!falseAlarm.cases.length} onClick={() => downloadCsv(`coldguard_false_alarms_${fileTag}.csv`,
-                [{label: '경보 ID', key: 'alarm_id'}, {label: '분야', key: 'domain_label'}, {label: '스탠드', value: c => (c.stand ? `S${c.stand}` : '')}, {label: '대상', key: 'target'},
-                  {label: '판정', key: 'decision'}, {label: '점수', value: c => round(c.score, 4)}, {label: '모델', key: 'model'}, {label: '규칙 버전', key: 'rule_version'},
-                  {label: '오판 사유', key: 'reason'}, {label: '처리자', key: 'username'}, {label: '처리 시각', key: 'created_at'}], falseAlarm.cases)}>오판 사례 CSV ({falseAlarm.cases.length})</DlButton>
+              <DlButton count={falseAlarm.cases.length} icon={FileSpreadsheet} disabled={!falseAlarm.cases.length} onClick={() => downloadCsv(`coldguard_false_alarms_${fileTag}.csv`, falseColumns, falseAlarm.cases)}>오판 사례 CSV</DlButton>
             </div>
           </header>
           <p className="mvp-muted">'정상·오판'으로 처리된 경보의 사유를 모아, 어느 분야·스탠드에서 헛경보가 많은지 보여줍니다. 규칙·임계값을 고칠 때 근거로 씁니다.</p>
@@ -653,7 +865,35 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
             <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>스탠드</th><th>경보</th><th>완료</th><th>오판</th><th>오판 비율</th></tr></thead>
               <tbody>{falseAlarm.byStand.map(r => <tr key={r.stand}><td>S{r.stand}</td><td>{r.alarms}</td><td>{r.closed}</td><td>{r.false_alarm}</td><td>{pct(r.ratio)}</td></tr>)}
                 <tr className="mvp-report-total"><td>분야별</td><td colSpan="4">{falseAlarm.byDomain.map(d => `${L.DOMAIN_LABEL[d.domain]} ${d.count}`).join(' · ')}</td></tr></tbody></table></div>
-          </div> : <p className="mvp-muted">불러온 범위에 '정상·오판'으로 처리된 경보가 없습니다.</p>}
+          </div> : <p className="mvp-muted">이 기간에 '정상·오판'으로 처리된 경보가 없습니다.</p>}
+        </article>
+
+        {/* 6. 모델 버전 비교 */}
+        <article className="mvp-report-card wide">
+          <header><div><small>06 · MODEL</small><h3>모델(규칙 버전)별 비교</h3></div>
+            <div className="mvp-report-dls">
+              <DlButton count={models.length} icon={FileSpreadsheet} disabled={!models.length} onClick={() => downloadCsv(`coldguard_models_${fileTag}.csv`, modelColumns, models)}>모델 비교 CSV</DlButton>
+            </div>
+          </header>
+          <p className="mvp-muted">같은 기간에 버전마다 경보가 얼마나 나왔고, 그중 오판이 얼마였는지 비교합니다. 새 모델을 운영에 올릴지(승격) 판단할 때 근거로 씁니다.</p>
+          {models.length ? <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>분야</th><th>규칙 버전</th><th>모델</th><th>경보</th><th>1,000코일당</th><th>완료</th><th>오판 비율</th><th>교체 요청</th><th>첫 조치 중앙값</th><th>평균 점수</th></tr></thead>
+            <tbody>{models.map(m => <tr key={`${m.domain}|${m.rule_version}|${m.is_active}`}><td>{m.domain_label}</td><td>{m.rule_version}{m.is_active && <span className="mvp-report-badge">운영 중</span>}</td><td>{m.model_name || '—'}</td><td>{m.alarms}</td><td>{fmt(m.per1000, 2)}</td><td>{m.closed}</td><td>{pct(m.false_ratio)}</td><td>{m.replaced}</td><td>{m.ack_med == null ? '—' : `${fmt(m.ack_med, 1)}분`}</td><td>{fmt(m.score_avg, 3)}</td></tr>)}</tbody></table></div>
+            : <p className="mvp-muted">이 기간에 경보가 없습니다.</p>}
+          {models.length > 0 && !multiVersion && <p className="mvp-muted">지금은 분야마다 한 버전의 경보만 있습니다. 모델을 바꾼 뒤 같은 구간을 재생하면 버전끼리 나란히 비교됩니다.</p>}
+        </article>
+
+        {/* 7. 롤 수명 */}
+        <article className="mvp-report-card wide">
+          <header><div><small>07 · ROLL LIFE</small><h3>롤 수명 · 교체 리포트</h3></div>
+            <div className="mvp-report-dls">
+              <DlButton count={rolls.length} icon={FileSpreadsheet} disabled={!rolls.length} onClick={() => downloadCsv(`coldguard_rolls_${fileTag}.csv`, rollColumns, rolls)}>롤 수명 CSV</DlButton>
+            </div>
+          </header>
+          <p className="mvp-muted">경보가 난 작업롤마다 장착 후 사용량(코일·마일리지), 남은 코일(RUL), 첫 경보 시점, 교체 요청→승인까지 걸린 시간을 정리합니다. 남은 코일 {RUL_WARN}개 이하는 빨간색입니다.</p>
+          {rolls.length ? <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>롤</th><th>스탠드</th><th>캠페인</th><th>장착 후 코일</th><th>마일리지</th><th>남은 코일</th><th>경보</th><th>첫 경보 시점</th><th>교체 요청·승인</th><th>요청→승인</th></tr></thead>
+            <tbody>{rolls.slice(0, 12).map(r => <tr key={r.roll_id}><td>#{r.roll_id}</td><td>{r.stand ? `S${r.stand}` : '—'}</td><td>{r.roll_campaign}</td><td>{fmt(r.coils, 0)}</td><td>{r.mileage == null ? '—' : `${fmt(r.mileage, 1)}km`}</td><td className={r.rul != null && r.rul <= RUL_WARN ? 'mvp-report-warn' : ''}>{fmt(r.rul, 0)}</td><td>{r.alarms}</td><td>{r.first_alarm_coils == null ? '—' : `${r.first_alarm_coils}코일`}</td><td>{r.replace_requests} · {r.approved}</td><td>{r.approval_lead_min == null ? '—' : `${fmt(r.approval_lead_min, 1)}분`}</td></tr>)}</tbody></table></div>
+            : <p className="mvp-muted">이 기간에 작업롤 경보가 없습니다.</p>}
+          {rolls.length > 12 && <p className="mvp-muted">경보 많은 순 12개 · 전체 {rolls.length}개는 CSV나 엑셀로 내려받으세요.</p>}
         </article>
       </div>
     </>}
