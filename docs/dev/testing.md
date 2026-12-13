@@ -7,16 +7,16 @@
 
 | 폴더 | 종류 | 무엇을 지키나 | 실행 환경 |
 |---|---|---|---|
-| [`ml/tests/`](../ml/tests) | 단위 | 재학습 주차·회차·게이트 규칙, 피처 계산(fs_v2·fs_v2n), 모델 파일 sha256 | CI (모델·데이터 없이) |
-| [`ml/tests/integration/`](../ml/tests/integration) | 모델 통합 | 실제 v10 모델로 판정기 방식(100코일 묶음) = 한 번에 계산 | 맥 airflow 컨테이너 |
-| [`worker/tests/`](../worker/tests) | 단위 | 판정기 안전장치(승인 모델·sha256·저장소 밖 파일 거부), 판정 행 만들기 | CI |
-| [`api/tests/`](../api/tests) | 단위·DB·시나리오 | 로그인·권한, 재생 위치 이후 미래 데이터 차단, 경보·조치·승인, 모델 전환 | CI (일회용 테스트 DB) |
-| [`deploy/tests/`](../deploy/tests) | 배포 스크립트 | pull 방식 자동 배포: 새 커밋 적용, 손으로 바꾼 파일·DB 변경 시 멈춤, health 실패 시 되돌림, 꺼진 컨테이너 다시 띄움 | CI (가짜 git·docker) |
-| [`airflow/tests/`](../airflow/tests) | 파이프라인 | DAG 읽기, 재학습 → 게이트 → **사람 승인** → 교체 순서 | 맥 airflow 컨테이너 |
+| [`ml/tests/`](../../ml/tests) | 단위 | 재학습 주차·회차·게이트 규칙, 피처 계산(fs_v2·fs_v2n), 모델 파일 sha256 | CI (모델·데이터 없이) |
+| [`ml/tests/integration/`](../../ml/tests/integration) | 모델 통합 | 실제 v10 모델로 판정기 방식(100코일 묶음) = 한 번에 계산 | 맥 airflow 컨테이너 |
+| [`worker/tests/`](../../worker/tests) | 단위 | 판정기 안전장치(승인 모델·sha256·저장소 밖 파일 거부), 판정 행 만들기 | CI |
+| [`api/tests/`](../../api/tests) | 단위·DB·시나리오 | 로그인·권한, 재생 위치 이후 미래 데이터 차단, 경보·조치·승인, 모델 전환 | CI (일회용 테스트 DB) |
+| [`deploy/tests/`](../../deploy/tests) | 배포 스크립트 | pull 방식 자동 배포: 새 커밋 적용, 손으로 바꾼 파일·DB 변경 시 멈춤, health 실패 시 되돌림, 꺼진 컨테이너 다시 띄움 | CI (가짜 git·docker) |
+| [`airflow/tests/`](../../airflow/tests) | 파이프라인 | DAG 읽기, 재학습 → 게이트 → **사람 승인** → 교체 순서 | 맥 airflow 컨테이너 |
 
-**데이터 누수 검사** [`ml/tests/test_leakage.py`](../ml/tests/test_leakage.py): 선정 모델(v10)은 원본 CSV에서 정답 컬럼을 지운 뒤 피처를 만든다(X/Y 파일 분리 아님). 그래서 정답이 없을 때·정답 A·정답 B 세 경우의 피처, 새 제품 등록 통계, 학습 정상 기준(Ridge·제품 보정)이 완전히 같은지 확인한다. 피처에 정답을 일부러 섞으면 실패하는 것까지 확인함.
+**데이터 누수 검사** [`ml/tests/test_leakage.py`](../../ml/tests/test_leakage.py): 선정 모델(v10)은 원본 CSV에서 정답 컬럼을 지운 뒤 피처를 만든다(X/Y 파일 분리 아님). 그래서 정답이 없을 때·정답 A·정답 B 세 경우의 피처, 새 제품 등록 통계, 학습 정상 기준(Ridge·제품 보정)이 완전히 같은지 확인한다. 피처에 정답을 일부러 섞으면 실패하는 것까지 확인함.
 
-테스트용 가짜 코일은 [`ml/tests/synth.py`](../ml/tests/synth.py)가 만든다 (컬럼은 실제 원본과 같고 정답 라벨 없음).
+테스트용 가짜 코일은 [`ml/tests/synth.py`](../../ml/tests/synth.py)가 만든다 (컬럼은 실제 원본과 같고 정답 라벨 없음).
 정답 라벨 CSV·모델 파일·파일 6은 어떤 테스트에도 쓰지 않는다.
 
 ## TDD로 만든 것 (테스트 먼저 → 실패 확인 → 코드 → 통과)

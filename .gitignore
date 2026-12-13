@@ -5,7 +5,7 @@
 
 # 데이터 — 드라이브로 공유 (README 참고)
 data/*
-!data/.gitkeep
+!data/README.md
 *.csv
 !demo/db_export/*.csv
 *.parquet
