@@ -15,7 +15,7 @@ jobs:
       - name: 데이터 파일 차단
         run: |
           # demo/db_export 의 판정 결과(라벨 없음)만 예외
-          if git ls-files | grep -Ei '\.(csv|xlsx|parquet)$' | grep -v '^demo/db_export/judgment_[a-z]*_[a-z0-9.-]*_d5\.csv$'; then
+          if git ls-files | grep -Ei '\.(csv|xlsx|parquet)$' | grep -v '^demo/db_export/judgment_[a-z]*_[a-z0-9._-]*_d5\.csv$'; then
             echo "데이터 파일은 올릴 수 없어요"
             exit 1
           fi
