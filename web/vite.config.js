@@ -2,7 +2,7 @@ import { defineConfig, loadEnv } from 'vite';
 
 // 개발 서버(npm run dev)가 /api 요청을 넘길 API 주소
 // - 기본: 내 PC의 docker compose API (http://127.0.0.1:8000)
-// - 다른 PC의 API를 쓰려면 web/.env.local 에  VITE_API_TARGET=http://192.168.10.55:8000  (git에 올리지 않음)
+// - 다른 PC의 API를 쓰려면 web/.env.local 에  VITE_API_TARGET=http://<PM PC IP>:8000  (git에 올리지 않음)
 //
 // 모바일 앱(Capacitor)은 이 개발 서버(5173) 화면을 그대로 띄운다 (web/MOBILE.md 참고).
 // 화면과 /api 가 같은 주소로 나가므로 쿠키 로그인이 유지되고 CORS 설정이 필요 없다.

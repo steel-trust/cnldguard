@@ -4,7 +4,7 @@
 #   coldguard_ct_weekly DAG의 deploy_to_server 단계가 부른다 (맥에서 손으로 불러도 됨)
 # 서버로 가는 것: model.pkl, meta.json(지표 숫자·sha256), fs_v2_state_b0.json — 정답 라벨·데이터는 가지 않는다
 # 필요한 환경변수
-#   DEPLOY_SERVER   예: ubuntu@13.210.156.66     (비어 있으면 아무것도 안 하고 끝)
+#   DEPLOY_SERVER   예: ubuntu@<서버IP>     (비어 있으면 아무것도 안 하고 끝)
 #   DEPLOY_KEY      배포 전용 키 파일 (기본: /opt/airflow/deploy-key/id, 맥에서는 ~/.ssh/coldguard_deploy)
 #   DEPLOY_APP_DIR  서버 저장소 폴더 (기본: ~/cnldguard)
 set -euo pipefail

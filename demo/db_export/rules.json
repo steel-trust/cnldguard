@@ -1,11 +1,13 @@
 [
   {
-    "rule_version": "reduction-morf-v2",
+    "rule_version": "reduction-rf-v13_8b8c4d",
     "domain": "reduction",
     "method": "ml",
     "model_name": "Multi-output RF",
+    "description": "Multi-output RF 이상 확률 >= 0.5이면 inspect (v13: 파일 3·4 + 파일 5 1~3주차로 재학습, 게이트 통과 후 사람 승인)",
     "params": {
       "threshold": 0.5,
+      "feature_set": "fs_v2",
       "features": [
         "red_z_1",
         "red_z_2",
@@ -38,20 +40,23 @@
         "el_max_prev",
         "known_product"
       ],
-      "train": "DS3, DS4 전체",
-      "threshold_from": "DS5 탐색적 최적화",
+      "model_sha256": "8b8c4d2407a103c94df1672aaa8cd02a69c89a9d76362cfe8e1f3965e1d9e9f6",
+      "train": "files 3,4 + file5 weeks 1..3",
+      "threshold_from": "fixed 0.5",
+      "batch": 100,
       "stand_rule": null,
       "new_product": "judge"
-    },
-    "description": "Multi-output RF 이상 확률 >= 0.5이면 inspect"
+    }
   },
   {
-    "rule_version": "workroll-rf-v2",
+    "rule_version": "workroll-rf-v13_8b8c4d",
     "domain": "workroll",
     "method": "ml",
     "model_name": "Random Forest",
+    "description": "Random Forest 이상 확률 >= 0.5이면 inspect (v13: 파일 3·4 + 파일 5 1~3주차로 재학습, 게이트 통과 후 사람 승인)",
     "params": {
-      "threshold": 0.7428571428571429,
+      "threshold": 0.5,
+      "feature_set": "fs_v2",
       "features": [
         "red_z_1",
         "red_z_2",
@@ -84,20 +89,23 @@
         "el_max_prev",
         "known_product"
       ],
-      "train": "DS3, DS4 전체",
-      "threshold_from": "DS5 탐색적 최적화",
+      "model_sha256": "8b8c4d2407a103c94df1672aaa8cd02a69c89a9d76362cfe8e1f3965e1d9e9f6",
+      "train": "files 3,4 + file5 weeks 1..3",
+      "threshold_from": "fixed 0.5",
+      "batch": 100,
       "stand_rule": "wr_force_cal 최댓값",
       "new_product": "judge"
-    },
-    "description": "Random Forest 이상 확률 >= 0.7428571428571429이면 inspect"
+    }
   },
   {
-    "rule_version": "bearing-catboost-v2",
+    "rule_version": "bearing-catboost-v13_8b8c4d",
     "domain": "bearing",
     "method": "ml",
     "model_name": "CatBoost",
+    "description": "CatBoost 이상 확률 >= 0.5이면 inspect (v13: 파일 3·4 + 파일 5 1~3주차로 재학습, 게이트 통과 후 사람 승인)",
     "params": {
-      "threshold": 0.917356981230447,
+      "threshold": 0.5,
+      "feature_set": "fs_v2",
       "features": [
         "red_z_1",
         "red_z_2",
@@ -130,20 +138,23 @@
         "el_max_prev",
         "known_product"
       ],
-      "train": "DS3, DS4 전체",
-      "threshold_from": "DS5 탐색적 최적화",
+      "model_sha256": "8b8c4d2407a103c94df1672aaa8cd02a69c89a9d76362cfe8e1f3965e1d9e9f6",
+      "train": "files 3,4 + file5 weeks 1..3",
+      "threshold_from": "fixed 0.5",
+      "batch": 100,
       "stand_rule": "br_torque_cal 최댓값",
       "new_product": "judge"
-    },
-    "description": "CatBoost 이상 확률 >= 0.917356981230447이면 inspect"
+    }
   },
   {
-    "rule_version": "electrical-lr-v2",
+    "rule_version": "electrical-lr-v13_8b8c4d",
     "domain": "electrical",
     "method": "ml",
     "model_name": "Logistic Regression",
+    "description": "Logistic Regression 이상 확률 >= 0.5이면 inspect (v13: 파일 3·4 + 파일 5 1~3주차로 재학습, 게이트 통과 후 사람 승인)",
     "params": {
       "threshold": 0.5,
+      "feature_set": "fs_v2",
       "features": [
         "red_z_1",
         "red_z_2",
@@ -176,11 +187,12 @@
         "el_max_prev",
         "known_product"
       ],
-      "train": "DS3, DS4 전체",
-      "threshold_from": "DS5 탐색적 최적화",
+      "model_sha256": "8b8c4d2407a103c94df1672aaa8cd02a69c89a9d76362cfe8e1f3965e1d9e9f6",
+      "train": "files 3,4 + file5 weeks 1..3",
+      "threshold_from": "fixed 0.5",
+      "batch": 100,
       "stand_rule": "el_power_ratio 최댓값",
       "new_product": "judge"
-    },
-    "description": "Logistic Regression 이상 확률 >= 0.5이면 inspect"
+    }
   }
 ]
