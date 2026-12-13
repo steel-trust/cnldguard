@@ -15,7 +15,7 @@
 | `ct_weekly.py` | 주차별 재학습: 파일 5를 4주로 나눠 운영 데이터처럼 하나씩 | Airflow |
 | `ct_publish.py` | 승인 모델을 서버 등록 정보로 변환 | Airflow → 서버 |
 | `train.py` | 모델 4개 재학습 → 평가 → 저장 → MLflow 기록 | Airflow |
-| `clean_v2.py` | 기준 모델 v10 만들기 (파일 5를 보지 않는 규칙으로 v2 재현) | 맥 |
+| `clean_v2.py` | 기준 모델 v10 만들기 (파일 5를 보지 않는 규칙으로 v2 재현) | 로컬 학습 PC |
 
 ## 실험 기록 (운영에는 안 씀)
 
@@ -29,7 +29,7 @@
 
 ## 테스트
 
-`tests/`에 168개. 모델·데이터 없이 CI에서 돕니다(가짜 코일 `tests/synth.py`). 실제 모델 통합 테스트는 `tests/integration/`(맥).
+`tests/`에 168개. 모델·데이터 없이 CI에서 돕니다(가짜 코일 `tests/synth.py`). 실제 모델 통합 테스트는 `tests/integration/`(로컬 학습 PC).
 
 ```bash
 cd ml && python -m pytest -q

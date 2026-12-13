@@ -28,8 +28,8 @@
 | `register_worker_model.sh` | 코일 판정 모델 등록 (평가 · 게이트 거쳐 후보로) |
 | `register_surface_model.sh` | 표면 판정 모델(YOLO ONNX) 등록 |
 | `switch_judge.sh` | 판정 방식 A안 ↔ B안 전환, 모델 승인 · 되돌리기 |
-| `publish_ct_model.sh` | (맥) 승인한 재학습 모델을 서버로 보내고 전환 |
-| `register_published_model.sh` | (서버) 맥에서 올라온 모델 등록 · 전환 |
+| `publish_ct_model.sh` | (로컬 학습 PC) 승인한 재학습 모델을 서버로 보내고 전환 |
+| `register_published_model.sh` | (서버) 로컬 학습 PC에서 올라온 모델 등록 · 전환 |
 
 ## 서버
 

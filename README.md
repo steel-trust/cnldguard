@@ -50,7 +50,7 @@ flowchart LR
     API[api<br/>FastAPI · API 26개]
     WEB[web<br/>React 대시보드]
   end
-  subgraph MAC[맥 · 학습 환경]
+  subgraph MAC[로컬 학습 PC]
     AF[Airflow<br/>재학습 · 게이트 · 사람 승인]
     MF[MLflow<br/>@production]
   end
@@ -91,7 +91,7 @@ flowchart TB
     cam[cam/<br/>표면 판정기 · CV 추론]
     demo[demo/<br/>데모 초기화]
   end
-  subgraph MLOPS[학습 · MLOps · 맥에서만]
+  subgraph MLOPS[학습 · MLOps · 로컬 학습 PC에서만]
     ml[ml/<br/>피처 · 평가 · 재학습]
     airflow[airflow/<br/>DAG]
     mlflow[mlflow/<br/>모델 기록]

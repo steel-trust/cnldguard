@@ -8,7 +8,7 @@
 정답 라벨은 파일에 쓰지 않는다. 성능 요약(metrics.json)을 계산할 때만 쓰고, 그 구간은
 v13이 학습에 쓰지 않은 파일 5 4주차로 한정한다 (1~3주차는 학습 구간이라 in_training=True로 표시).
 
-맥 airflow 컨테이너에서 실행 (모델·라벨 CSV가 맥에만 있음):
+로컬 학습 PC의 airflow 컨테이너에서 실행 (모델·라벨 CSV가 로컬에만 있음):
   docker compose --profile airflow run --rm -T \
     -v "$PWD/worker/app:/opt/coldguard/worker_app:ro" -v "$PWD/demo/db_export:/out" \
     airflow python /opt/coldguard/ml/export_judgments.py \

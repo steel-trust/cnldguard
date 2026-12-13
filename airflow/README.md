@@ -1,6 +1,6 @@
 # airflow/ — 재학습 파이프라인 (Airflow 3)
 
-라벨 데이터가 있는 **맥에서만** 돌립니다. `docker compose --profile airflow up -d --build` → http://localhost:8081
+라벨 데이터가 있는 **로컬 학습 PC에서만** 돌립니다 (서버에서는 돌리지 않음). `docker compose --profile airflow up -d --build` → http://localhost:8081
 
 ## DAG
 
@@ -27,6 +27,6 @@
 
 - 라벨 있는 파일 3·4·5 (Zenodo 공개) → `.env`의 `TRAIN_DATA_DIR`
 - 기준 모델용 데이터팀 원본 모델(`ColdGuard_Final.pkl`) → `models/v2r/`
-- 서버 반영은 `DEPLOY_SERVER`, `DEPLOY_KEY_DIR`을 맥 `.env`에서만 지정. 비우면 서버 반영 단계는 아무것도 하지 않습니다.
+- 서버 반영은 `DEPLOY_SERVER`, `DEPLOY_KEY_DIR`을 로컬 학습 PC의 `.env`에서만 지정. 비우면 서버 반영 단계는 아무것도 하지 않습니다.
 
 순서는 `docs/dev/ct_runbook.md`를 봅니다.
