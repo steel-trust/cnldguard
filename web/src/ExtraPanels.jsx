@@ -427,3 +427,90 @@ export function AccountsPanel({api, labels, roleLabels}) {
       </>}
   </section>;
 }
+
+/* ======================================================================
+   8. 모델 관리 (MLOps: 모델 버전 승인 · 되돌리기)
+   - 조회: 시스템 관리자·공장 관리자 (GET /api/models)
+   - 승인·되돌리기: 시스템 관리자만 (POST /api/models/{tag}/activate, POST /api/models/rollback)
+   - 실제 전환은 DB 함수(db/13_model_switch.sql)가 한 트랜잭션으로 한다: 관리자 확인·게이트·승인 기록·실행 전환
+   ====================================================================== */
+const MODEL_STATUS = {active: ['운영 중', 'ok'], candidate: ['승인 대기', 'warn'], retired: ['이전 모델', ''], rejected: ['게이트 탈락', 'warn'], mixed: ['분야별 상이', 'warn']};
+const fmtPct = v => (v == null || !Number.isFinite(Number(v)) ? '—' : `${(Number(v) * 100).toFixed(1)}%`);
+export function ModelsPanel({api, labels, canSwitch}) {
+  const [state, setState] = useState({loading: true});
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState(null);
+  const load = useCallback(signal => {
+    setState(s => ({...s, loading: true}));
+    api('/models', {signal})
+      .then(v => setState({data: v}))
+      .catch(e => { if (e?.name !== 'AbortError') setState(isMissingApi(e) ? {missing: true} : {error: e.message}); });
+  }, [api]);
+  useEffect(() => { const c = new AbortController(); load(c.signal); return () => c.abort(); }, [load]);
+
+  const run = async (kind, tag) => {
+    const text = kind === 'activate'
+      ? `모델 버전 ${tag}을(를) 운영에 반영할까요?\n4개 분야(작업롤·베어링·전기·압하) 모델이 함께 바뀌고, 경보는 새 모델 기준으로 다시 만들어집니다.`
+      : '운영 모델을 직전 버전으로 되돌릴까요?\n4개 분야 모두 이전 운영 모델로 바뀝니다.';
+    if (!window.confirm(text)) return;
+    setBusy(kind === 'activate' ? tag : 'rollback'); setMsg(null);
+    try {
+      const r = await api(kind === 'activate' ? `/models/${encodeURIComponent(tag)}/activate` : '/models/rollback', {method: 'POST'});
+      setMsg({ok: true, text: kind === 'activate' ? `모델 ${r.tag || tag}을(를) 운영에 반영했습니다.` : `직전 모델 ${r.tag || ''}(으)로 되돌렸습니다.`});
+      load();
+    } catch (e) {
+      setMsg({ok: false, text: `${kind === 'activate' ? '모델 승인' : '되돌리기'} 실패: ${e.message}`});
+    } finally { setBusy(''); }
+  };
+
+  const d = state.data;
+  const versions = Array.isArray(d?.versions) ? d.versions : [];
+  const hasPrevious = versions.some(v => v.status === 'retired' || v.status === 'mixed');
+  const domainLabel = k => labels?.DOMAIN_LABEL?.[k] || k;
+  const latestDrift = Array.isArray(d?.drift) ? d.drift[0] : null;
+  const jobs = Array.isArray(d?.jobs) ? d.jobs.slice(0, 8) : [];
+
+  return <section className="mvp-panel">
+    <div className="mvp-panel-head"><div><span className="mvp-eyebrow">MODEL OPS</span><h2>모델 버전 승인 · 되돌리기</h2></div>
+      <div style={{display: 'flex', gap: 8}}>
+        {canSwitch && <button type="button" className="mvp-chip-btn" disabled={Boolean(busy) || !d?.active_tag || !hasPrevious} onClick={() => run('rollback')} title="4개 분야 모두 직전 운영 모델로">{busy === 'rollback' ? '되돌리는 중…' : '직전 모델로 되돌리기'}</button>}
+        <button type="button" className="mvp-report-load" disabled={state.loading} onClick={() => load()}><RefreshCw size={15} aria-hidden="true"/>새로고침</button>
+      </div>
+    </div>
+    <p className="mvp-muted">재학습(Airflow·MLflow)으로 만든 새 모델은 성능 게이트를 통과하면 '승인 대기'로 올라옵니다. 시스템 관리자가 여기서 승인하면 4개 분야 모델이 한꺼번에 운영에 반영되고, 문제가 있으면 버튼 하나로 직전 모델로 되돌립니다. 승인·되돌리기 기록은 DB에 남습니다.{!canSwitch && ' (공장 관리자는 조회만 할 수 있습니다)'}</p>
+    {msg && <div className={msg.ok ? 'mvp-toast' : 'mvp-error'}>{msg.text}</div>}
+    {state.loading && !d ? <p className="mvp-muted">모델 정보 조회 중…</p>
+      : state.missing ? <ApiNotice path="GET /api/models">모델 버전·게이트 결과·운영 모델을 보여줍니다.</ApiNotice>
+      : state.error ? <div className="mvp-error">{state.error}</div>
+      : <>
+        <div className="mvp-kpis" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}>
+          <article><small>운영 모델</small><strong>{d?.active_tag || '—'}</strong><span>판정 모드: {d?.judge_mode || '—'}</span></article>
+          <article><small>승인 대기</small><strong>{versions.filter(v => v.can_activate && v.status !== 'retired').length}</strong><span>게이트 통과 후보 버전</span></article>
+          <article><small>최근 입력 드리프트</small><strong>{latestDrift ? `${latestDrift.flagged}/${latestDrift.total}` : '—'}</strong><span>{latestDrift ? `PSI 최대 ${fmtNum(latestDrift.max_psi, 3)} · ${fmtTime(latestDrift.checked_at)}` : '점검 기록 없음'}</span></article>
+        </div>
+        {d?.note && <div className="mvp-error">{d.note}</div>}
+        {!versions.length ? <p className="mvp-empty">등록된 모델 버전이 없습니다.</p>
+          : <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>버전</th><th>상태</th><th>분야별 게이트 · 재현율 · 정상 1000건당 오경보</th><th>승인</th><th></th></tr></thead>
+            <tbody>{versions.map(v => {
+              const [stLabel, stCls] = MODEL_STATUS[v.status] || [v.status, ''];
+              const appr = v.domains?.find(x => x.approved_by);
+              return <tr key={v.tag}>
+                <td><b>{v.tag}</b><br/><small className="mvp-muted">{v.engine === 'worker' ? '판정기(B안)' : '미리 적재(A안)'} · {fmtTime(v.created_at)}</small></td>
+                <td><span className={`mvp-pill ${stCls}`}>{stLabel}</span></td>
+                <td>{(v.domains || []).map(x => <div key={x.domain} style={{whiteSpace: 'nowrap'}}>
+                  <span className={`mvp-pill ${x.gate_passed === false ? 'warn' : x.gate_passed ? 'ok' : ''}`}>{x.gate_passed === false ? '탈락' : x.gate_passed ? '통과' : '—'}</span>{' '}
+                  {domainLabel(x.domain)} · {fmtPct(x.metrics?.recall)} · {fmtNum(x.metrics?.false_alarm_per_1000_normal, 2)}</div>)}</td>
+                <td>{appr ? <>{appr.approved_by}<br/><small className="mvp-muted">{fmtTime(appr.approved_at)}</small></> : '—'}</td>
+                <td>{canSwitch && v.can_activate && v.status !== 'active'
+                  ? <button type="button" className="mvp-chip-btn primary" disabled={Boolean(busy)} onClick={() => run('activate', v.tag)}>{busy === v.tag ? '반영 중…' : v.status === 'retired' ? '다시 운영 반영' : '승인 · 운영 반영'}</button>
+                  : v.status === 'active' ? <small className="mvp-muted">운영 중</small> : null}</td>
+              </tr>;
+            })}</tbody></table></div>}
+        {jobs.length > 0 && <>
+          <h3 style={{margin: '18px 0 6px', fontSize: 14}}>최근 재학습 기록</h3>
+          <div className="mvp-table-wrap"><table className="mvp-table"><thead><tr><th>시작</th><th>분야</th><th>계기</th><th>상태</th><th>후보 버전</th><th>메모</th></tr></thead>
+            <tbody>{jobs.map(j => <tr key={j.job_id}><td>{fmtTime(j.started_at)}</td><td>{domainLabel(j.domain)}</td><td>{j.trigger_type || '—'}</td><td>{j.status || '—'}</td><td>{j.candidate_tag ? `${j.candidate_tag} (${MODEL_STATUS[j.candidate_status]?.[0] || j.candidate_status || ''})` : '—'}</td><td>{j.note || '—'}</td></tr>)}</tbody></table></div>
+        </>}
+      </>}
+  </section>;
+}
