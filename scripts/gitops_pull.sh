@@ -68,7 +68,8 @@ fi
 log "새 커밋 ${cur:0:7} → ${new:0:7}"
 
 # 3) DB 구조 변경은 자동으로 하지 않는다
-dbchg="$(git diff --name-only "$cur" "$new" -- db/)"
+# 문서·빈 폴더 표시(db/README.md, db/.gitkeep 등)만 바뀐 건 DB 구조 변경이 아니므로 건너뛴다 (.sql·.sh·Dockerfile은 멈춤)
+dbchg="$(git diff --name-only "$cur" "$new" -- db/ | grep -vE '(\.md|\.txt|(^|/)\.gitkeep)$' || true)"
 if [ -n "$dbchg" ] && [ "${ALLOW_DB_CHANGE:-0}" != "1" ]; then
     log "DB 구조 변경이 있어 자동 배포를 멈춥니다. 해당 scripts/apply_*.sh를 실행한 뒤 ALLOW_DB_CHANGE=1 로 다시:"
     echo "$dbchg"
