@@ -9,9 +9,9 @@
 // 서버 데이터는 모두 '재생 위치까지'만 온다 (미래 차단). 화면은 서버 값을 보여 주기만 하고 판정을 만들지 않는다.
 import React, {Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
-import {Activity, AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, BarChart3, Bell, Check, ClipboardList, Clock3, MessageSquareText, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, ImageUp, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Smartphone, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
+import {Activity, AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, BarChart3, Bell, Check, ClipboardList, Clock3, Cpu, MessageSquareText, Settings, Users, BellRing, Camera, CirclePause, CirclePlay, Database, Eye, EyeOff, ImageUp, KeyRound, LogOut, Maximize2, Moon, RefreshCw, Search, ShieldCheck, Smartphone, Sun, UserCheck, Video, VideoOff, Volume2, VolumeX, Wrench, X} from 'lucide-react';
 import { useAlarmSound } from './useAlarmSound.js';
-import {AccountsPanel, ApprovalHistory, DemoScenarios, HandoverPanel, LifecycleTimeline, MethodCompare, SettingsPanel} from './ExtraPanels.jsx';
+import {AccountsPanel, ApprovalHistory, DemoScenarios, HandoverPanel, LifecycleTimeline, MethodCompare, ModelsPanel, SettingsPanel} from './ExtraPanels.jsx';
 import {usePushRoute} from './PushSettings.jsx';
 import './apiMvp.css';
 // 무거운 화면은 처음 쓸 때 따로 내려받는다 (코드 분할): 3D 설비(three.js ≈ 600KB)와 분석 리포트.
@@ -63,7 +63,7 @@ const rulOf = a => {
   return v == null || v === '' || !Number.isFinite(n) ? null : n;
 };
 const ROLE_LABEL = {operator:'운전원', engineer:'분야 담당', lead:'분야 반장', manager:'공장 관리자', admin:'시스템 관리자', viewer:'조회자'};
-const ALLOWED_TABS = new Set(['overview','stands','alarms','approvals','quality','rolls','camera','reports','handover','settings','accounts']);
+const ALLOWED_TABS = new Set(['overview','stands','alarms','approvals','quality','rolls','camera','reports','handover','settings','accounts','models']);
 const REMEMBER_USER_KEY = 'coldguard-remember-username';
 const SESSION_BOOT_KEY = 'coldguard-session-boot';
 const LOGO_MARK = import.meta.env.BASE_URL + 'steeltrust_mark.png';           // 라이트 모드용 (원본 색)
@@ -217,6 +217,10 @@ const canApprove = user => hasPermission(
   user?.role === 'lead'
 );
 const canViewApprovals = user => canApprove(user) || user?.role === 'manager';
+
+// 모델 관리: 조회는 시스템 관리자·공장 관리자, 승인·되돌리기는 시스템 관리자만 (API /api/models 와 같은 기준)
+const canViewModels = user => user?.role === 'admin' || user?.role === 'manager';
+const canSwitchModels = user => user?.role === 'admin';
 
 const canManageUsers = user => hasPermission(
   user,
@@ -1627,6 +1631,7 @@ export default function MvpDashboard() {
     if(user&&!canViewApprovals(user)&&tab==='approvals')setTab('overview');
     if(user&&!canViewCamera(user)&&tab==='camera')setTab('overview');
     if(user&&!canManageUsers(user)&&tab==='accounts')setTab('overview');
+    if(user&&!canViewModels(user)&&tab==='models')setTab('overview');
   },[user,tab,setTab]);
 
   const visibleAlarms=useMemo(()=>alarms.filter(a=>
@@ -1789,7 +1794,7 @@ export default function MvpDashboard() {
     ?{state:isPlaying?'running':'stopped',stream_url:SIM_CAMS[0].url,simulated:true}
     :cameraStatus;
   const camMeta=CAMERA_STATE_META[normalizeCameraState(camStatus)]||CAMERA_STATE_META.no_signal;
-  const title=tab==='overview'?'통합 모니터링':tab==='alarms'?'경보 및 조치 이력':tab==='approvals'?'교체 요청 승인':tab==='quality'?'데이터 품질 모니터링':tab==='rolls'?'작업롤 참조 현황':tab==='camera'?'설비 카메라 실시간 보기':tab==='reports'?'분석 리포트':tab==='handover'?'근무 교대 인수인계':tab==='settings'?'알림 설정':tab==='accounts'?'계정 관리':'스탠드별 상세';
+  const title=tab==='overview'?'통합 모니터링':tab==='alarms'?'경보 및 조치 이력':tab==='approvals'?'교체 요청 승인':tab==='quality'?'데이터 품질 모니터링':tab==='rolls'?'작업롤 참조 현황':tab==='camera'?'설비 카메라 실시간 보기':tab==='reports'?'분석 리포트':tab==='handover'?'근무 교대 인수인계':tab==='settings'?'알림 설정':tab==='accounts'?'계정 관리':tab==='models'?'모델 관리':'스탠드별 상세';
 
   const selectedStandSummary=standSummaries.find(x=>x.id===selectedStand)||standSummaries[0];
 
@@ -1931,6 +1936,7 @@ export default function MvpDashboard() {
         <div className="mvp-side-label">SETTINGS</div>
         <button type="button" className={tab==='settings'?'active':''} onClick={()=>setTab('settings')}><Settings/>알림 설정</button>
         {canManageUsers(user)&&<button type="button" className={tab==='accounts'?'active':''} onClick={()=>setTab('accounts')}><Users/>계정 관리</button>}
+        {canViewModels(user)&&<button type="button" className={tab==='models'?'active':''} onClick={()=>setTab('models')}><Cpu/>모델 관리</button>}
         <SidebarStatus
           user={user}
           roleLabel={ROLE_LABEL[user.role]||user.role}
@@ -2124,6 +2130,7 @@ export default function MvpDashboard() {
         {tab==='handover'&&<HandoverPanel api={api} user={user} labels={REPORT_LABELS} onOpenAlarm={openAlarmById}/>}
         {tab==='settings'&&<SettingsPanel sound={sound} user={user} api={api} mustChangePassword={Boolean(user?.must_change_password)} onPasswordChanged={()=>setUser(u=>u&&({...u,must_change_password:false}))}/>}
         {tab==='accounts'&&canManageUsers(user)&&<AccountsPanel api={api} labels={REPORT_LABELS} roleLabels={ROLE_LABEL}/>}
+        {tab==='models'&&canViewModels(user)&&<ModelsPanel api={api} labels={REPORT_LABELS} canSwitch={canSwitchModels(user)}/>}
         <footer className="mvp-footer">SteelTrust · ColdGuard Ai v1.2</footer>
       </main>
     </div>
