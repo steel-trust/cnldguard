@@ -297,8 +297,9 @@ export function HandoverPanel({api, user, labels, onOpenAlarm}) {
 /* ======================================================================
    6. 알림 설정 (경보음 · 모바일 푸시)
    ====================================================================== */
-export function SettingsPanel({sound, user}) {
+export function SettingsPanel({sound, user, api, mustChangePassword, onPasswordChanged}) {
   return <div className="mvp-settings">
+    {api && <MyPasswordForm api={api} user={user} mustChange={mustChangePassword} onChanged={onPasswordChanged}/>}
     <section className="mvp-panel">
       <div className="mvp-panel-head"><div><span className="mvp-eyebrow">ALARM SOUND</span><h2>경보음</h2></div></div>
       <div className="mvp-settings-rows">
@@ -310,6 +311,44 @@ export function SettingsPanel({sound, user}) {
     </section>
     <div className="mvp-push-legacy"><PushSettings user={user}/></div>
   </div>;
+}
+
+// 내 비밀번호 변경 (POST /api/auth/password). 임시 비밀번호로 로그인하면 이 탭으로 오고, 바꿀 때까지 안내가 뜬다
+function MyPasswordForm({api, user, mustChange, onChanged}) {
+  const empty = {current: '', next: '', confirm: ''};
+  const [f, setF] = useState(empty);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const problem = f.next.length < 8 ? '새 비밀번호는 8자 이상 입력하세요'
+    : !/[A-Za-z]/.test(f.next) || !/[0-9]/.test(f.next) ? '영문과 숫자를 함께 넣어 주세요'
+    : f.next === f.current ? '지금 비밀번호와 다르게 정하세요'
+    : f.next !== f.confirm ? '새 비밀번호 확인이 일치하지 않습니다' : '';
+  const submit = async e => {
+    e.preventDefault();
+    if (problem || !f.current || busy) return;
+    setBusy(true); setMsg(null);
+    try {
+      await api('/auth/password', {method: 'POST', body: JSON.stringify({current_password: f.current, new_password: f.next})});
+      setF(empty); setMsg({ok: true, text: '비밀번호를 변경했습니다. 지금 로그인은 그대로 유지됩니다.'});
+      onChanged?.();
+    } catch (err) {
+      setMsg({ok: false, text: `비밀번호 변경 실패: ${err.message}`});
+    } finally { setBusy(false); }
+  };
+  return <section className="mvp-panel" id="my-password">
+    <div className="mvp-panel-head"><div><span className="mvp-eyebrow">MY ACCOUNT</span><h2>내 비밀번호 변경</h2></div></div>
+    {mustChange && <div className="mvp-error" role="alert">임시 비밀번호로 로그인했습니다. 계속 쓰려면 지금 새 비밀번호로 바꿔 주세요.</div>}
+    {msg && <div className={msg.ok ? 'mvp-toast' : 'mvp-error'} role="status">{msg.text}</div>}
+    <form className="mvp-accounts-pw" onSubmit={submit}>
+      <b>{user?.username || ''} 계정</b>
+      <input type="text" name="username" autoComplete="username" value={user?.username || ''} readOnly hidden/>
+      <label>지금 비밀번호<input type="password" value={f.current} onChange={e => setF(o => ({...o, current: e.target.value}))} maxLength={200} required autoComplete="current-password" autoFocus={Boolean(mustChange)}/></label>
+      <label>새 비밀번호<input type="password" value={f.next} onChange={e => setF(o => ({...o, next: e.target.value}))} minLength={8} maxLength={200} required autoComplete="new-password" placeholder="영문+숫자 8자 이상"/></label>
+      <label>새 비밀번호 확인<input type="password" value={f.confirm} onChange={e => setF(o => ({...o, confirm: e.target.value}))} minLength={8} maxLength={200} required autoComplete="new-password"/></label>
+      {f.next && problem && <small className="mvp-muted" role="status">{problem}</small>}
+      <div className="mvp-accounts-actions"><button type="submit" className="mvp-chip-btn primary" disabled={busy || Boolean(problem) || !f.current}>{busy ? '변경 중…' : '비밀번호 변경'}</button></div>
+    </form>
+  </section>;
 }
 
 /* ======================================================================
