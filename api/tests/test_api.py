@@ -362,3 +362,26 @@ def test_login_account_list(app_module, login):
     assert names['workroll_lead']['role'] == 'lead' and names['workroll_lead']['domains'] == ['workroll']
     assert all(set(i) == {'username', 'role', 'domains'} for i in items)          # 비밀번호 등은 내보내지 않음
     assert 'pytest_live2' not in names                                            # 사용 중지 계정은 빠짐
+
+
+def test_workroll_alarm_keeps_first_detection_coil(login, goto):
+    """경보가 열려 있는 동안 최신 판정이 뒤 코일로 갱신돼도, '장착 후 몇 코일째에 잡았나'는 첫 판정(행 103 = 14코일째)이어야 한다.
+    (예전: 최근 판정 코일만 내려 줘서 분석 리포트의 '장착 후 2코일 내 경보'가 실제보다 낮게 나옴)"""
+    from conftest import _connect
+    goto(110)
+    a = find_alarm(items(login('operator01')), 'workroll')
+    assert a['roll']['first_coils_since_install'] == 14
+    with _connect(autocommit=True) as conn:
+        later = conn.execute("""SELECT j.judgment_id FROM tcm.judgment j
+                                WHERE j.domain = 'workroll' AND j.data_id = 5 AND j.stand = 3 AND j.row_num = 108""").fetchone()['judgment_id']
+        conn.execute("UPDATE tcm.alarm SET latest_judgment_id = %s WHERE alarm_id = %s", (later, a['alarm_id']))
+        try:
+            b = login('operator01').get(f"/api/alarms/{a['alarm_id']}").json()['alarm']
+            assert b['latest']['row_num'] == 108 and b['roll']['coils_since_install'] == 19
+            assert b['roll']['first_coils_since_install'] == 14
+            s = login('operator01').get('/api/reports/summary').json()
+            roll = next(r for r in s['rolls'] if r['roll_id'] == a['roll']['roll_id'])
+            assert roll['first_alarm_coils'] == 14
+        finally:
+            conn.execute("UPDATE tcm.alarm SET latest_judgment_id = %s WHERE alarm_id = %s",
+                         (a['latest']['judgment_id'], a['alarm_id']))

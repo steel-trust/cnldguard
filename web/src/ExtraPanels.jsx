@@ -94,8 +94,8 @@ export function DemoScenarios({replay, canControl, busy, onSeek}) {
 export function LifecycleTimeline({alarm, actions, trend, labels}) {
   const events = useMemo(() => {
     const out = [];
-    const coils = Number(alarm?.roll?.coils_since_install);
-    if (alarm?.roll?.roll_id != null) out.push({kind: 'mount', label: `롤 ${alarm.roll.roll_id} 장착`, sub: Number.isFinite(coils) ? `경보 시점 장착 후 ${coils}코일째` : '장착 시점 정보 없음'});
+    const coils = Number(alarm?.roll?.first_coils_since_install ?? alarm?.roll?.coils_since_install);
+    if (alarm?.roll?.roll_id != null) out.push({kind: 'mount', label: `롤 ${alarm.roll.roll_id} 장착`, sub: Number.isFinite(coils) ? `첫 판정 시점 장착 후 ${coils}코일째` : '장착 시점 정보 없음'});
     if (alarm?.first?.sim_time) out.push({kind: 'judge', label: '첫 이상 판정', time: alarm.first.sim_time, sub: trend?.length ? `관측 ${trend.length}회` : ''});
     if (alarm?.created_at) out.push({kind: 'alarm', label: '경보 발생', time: alarm.created_at, sub: labels.DECISION_LABEL[alarm?.summary?.decision] || ''});
     const acts = (actions || []).slice().sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));

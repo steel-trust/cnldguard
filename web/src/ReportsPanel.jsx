@@ -158,6 +158,8 @@ function buildAlarmRows(alarms, L) {
       target: a.roll?.roll_id != null ? `롤 ${a.roll.roll_id}` : standKey(a.stand) ? `S${standKey(a.stand)}` : (a.group_key || ''),
       roll_id: a.roll?.roll_id ?? '',
       coils_since_install: num(a.roll?.coils_since_install),
+      // 판정 시점 KPI는 '처음 잡은 코일' 기준 (latest는 경보가 열려 있는 동안 계속 갱신되어 3~7코일째가 됨)
+      first_coils_since_install: num(a.roll?.first_coils_since_install ?? a.roll?.coils_since_install),
       rul: num(a.roll?.rul),
       status: a.status,
       status_label: L.STATUS_LABEL[a.status] || a.status || '',
@@ -470,7 +472,14 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
 
   // 판정 시점 분포 (작업롤: 장착 후 몇 번째 코일에서 경보가 났나)
   const timing = useMemo(() => {
-    const vals = rows.filter(r => r.domain === 'workroll' && r.coils_since_install != null).map(r => r.coils_since_install);
+    // 롤 하나 = 1건: 같은 롤에 경보가 다시 열려도(조치 완료 뒤 재발) 그 롤을 처음 잡은 코일만 센다
+    const byRoll = new Map();
+    for (const r of rows) {
+      if (r.domain !== 'workroll' || r.first_coils_since_install == null) continue;
+      const k = r.roll_id !== '' ? r.roll_id : `a${r.alarm_id}`;
+      byRoll.set(k, Math.min(byRoll.get(k) ?? Infinity, r.first_coils_since_install));
+    }
+    const vals = [...byRoll.values()];
     const buckets = [['1코일', v => v <= 1], ['2코일', v => v === 2], ['3코일', v => v === 3], ['4~5코일', v => v >= 4 && v <= 5], ['6코일 이상', v => v >= 6]];
     return {n: vals.length, within2: vals.length ? vals.filter(v => v <= 2).length / vals.length : null, buckets: buckets.map(([label, f]) => ({label, count: vals.filter(f).length}))};
   }, [rows]);
@@ -542,7 +551,7 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
   /* ----- 열 정의 (CSV · 엑셀 공통) ----- */
   const alarmColumns = [
     {label: '경보 ID', key: 'alarm_id'}, {label: '분야', key: 'domain_label'}, {label: '스탠드', value: r => (r.stand ? `S${r.stand}` : '')},
-    {label: '대상', key: 'target'}, {label: '롤 ID', key: 'roll_id'}, {label: '장착 후 코일', key: 'coils_since_install'}, {label: '남은 코일(RUL)', key: 'rul'},
+    {label: '대상', key: 'target'}, {label: '롤 ID', key: 'roll_id'}, {label: '첫 판정 시 장착 후 코일', key: 'first_coils_since_install'}, {label: '최근 판정 시 장착 후 코일', key: 'coils_since_install'}, {label: '남은 코일(RUL)', key: 'rul'},
     {label: '상태', key: 'status_label'}, {label: '판정', key: 'decision_label'}, {label: '점수', value: r => round(r.score, 4)},
     {label: '판정 기준값', value: r => round(r.threshold, 4)}, {label: '확률', value: r => round(r.prob, 4)}, {label: '모델', key: 'model'}, {label: '규칙 버전', key: 'rule_version'},
     {label: '최초 발생 Row', key: 'first_row'}, {label: '최초 발생(가상)', key: 'first_sim'}, {label: '최근 발생(가상)', key: 'latest_sim'}, {label: '경보 생성 시각', key: 'created_at'},
@@ -646,7 +655,7 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
       <div class="meta">${esc(scopeText)} · 작성 ${esc(new Date().toLocaleString('ko-KR'))} · 작성자 ${esc(user?.username || '')}</div>
       <div class="key"><b>핵심 요약</b><ol>${insights.map(t => `<li>${esc(t)}</li>`).join('')}</ol></div>
       <section>${h('분야별 요약 지표')}${table(pick(summaryColumns, ['분야', '경보 수', '직전 기간 경보 수', '1,000코일당 경보', '미확인', '조치 완료', '정상·오판', '오판 비율(완료 대비)', '교체 요청', '첫 조치까지 중앙값(분)']), summary)}
-      <p class="note">1,000코일당 경보는 조회 기간의 코일 수(${coils ? coils.toLocaleString('ko-KR') : '—'}) 기준입니다. ${prev ? `직전 기간: ${esc(simLabel(prev.range.from_row))} ~ ${esc(simLabel(prev.range.to_row))}.` : '직전 같은 길이 기간이 재생 시작 전이라 비교하지 않았습니다.'} 작업롤 경보 중 장착 후 2코일 이내 판정 비율: ${pct(timing.within2)} (n=${timing.n}).</p>
+      <p class="note">1,000코일당 경보는 조회 기간의 코일 수(${coils ? coils.toLocaleString('ko-KR') : '—'}) 기준입니다. ${prev ? `직전 기간: ${esc(simLabel(prev.range.from_row))} ~ ${esc(simLabel(prev.range.to_row))}.` : '직전 같은 길이 기간이 재생 시작 전이라 비교하지 않았습니다.'} 경보가 난 작업롤 중 장착 후 2코일 이내에 처음 판정한 비율: ${pct(timing.within2)} (롤 ${timing.n}개).</p>
       ${svg(barRef)}</section>
       ${trendRow && trendPoints.length ? `<section>${h(`판정 점수 추세 — 경보 #${trendRow.alarm_id}`)}${svg(trendRef)}<p class="note">추세선 기울기 ${fmt(trendFit ? trendFit.slope * 100 : null, 4)} / 100 Row · R² ${fmt(trendFit?.r2, 3)} · 관측 ${trendPoints.length}개</p></section>` : ''}
       ${scatter.points.length ? `<section>${h('하중-토크 산점도')}${svg(scatterRef)}${table([{label: '분야', key: 'label'}, {label: '점 수', key: 'n'}, {label: '기울기', key: 'slope'}, {label: '상관계수 r', key: 'r'}, {label: 'R²', key: 'r2'}],
@@ -733,7 +742,7 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
             <div><small>경보 수</small><b>{fmt(all?.count, 0)}</b><span>{prev ? <>직전 {fmt(prev.all.count, 0)} <Delta now={all?.count} prev={prev.all.count}/></> : '직전 기간 비교 없음'}</span></div>
             <div><small>1,000코일당 경보</small><b>{fmt(all?.per1000, 2)}</b><span>{coils ? `${coils.toLocaleString('ko-KR')}코일 기준` : '일부만 조회되어 계산 안 함'} {prev && <Delta now={all?.per1000} prev={prev.all.per1000}/>}</span></div>
             <div><small>오판 비율 (완료 대비)</small><b>{pct(all?.false_ratio)}</b><span>정상·오판 {fmt(all?.false_alarm, 0)}건 {prev && <Delta now={all?.false_ratio} prev={prev.all.false_ratio} pctMode/>}</span></div>
-            <div><small>작업롤 장착 후 2코일 내 경보</small><b>{pct(timing.within2)}</b><span>n={timing.n} · 기획안 목표: 2코일 이내</span></div>
+            <div><small>작업롤 장착 후 2코일 내 경보</small><b>{pct(timing.within2)}</b><span>롤 {timing.n}개 · 기획안 목표: 2코일 이내</span></div>
             <div><small>첫 조치까지 (중앙값)</small><b>{all?.ack_med == null ? '—' : `${fmt(all.ack_med, 1)}분`}</b><span>교체 요청 {fmt(all?.replaced, 0)}건 {prev && <Delta now={all?.replaced} prev={prev.all.replaced}/>}</span></div>
           </div>
           <div className="mvp-report-split">
@@ -741,7 +750,7 @@ export default function ReportsPanel({api, user, replay, labels, domain: domainP
               <tbody>{summary.map(s => <tr key={s.key} className={s.key === 'all' ? 'mvp-report-total' : ''}><td>{s.key === 'all' ? '전체' : L.DOMAIN_LABEL[s.key]}</td><td>{s.count}</td><td>{prev ? <Delta now={s.count} prev={prev[s.key]?.count}/> : '—'}</td><td>{fmt(s.per1000, 2)}</td><td>{s.open}</td><td>{s.closed}</td><td>{pct(s.false_ratio)}</td><td>{s.replaced}</td></tr>)}</tbody></table></div>
             <StandBarChart ref={barRef} rows={rows} labels={L.DOMAIN_LABEL}/>
           </div>
-          {timing.n > 0 && <div className="mvp-report-timing"><small>작업롤 경보 판정 시점 (장착 후 코일 수)</small>
+          {timing.n > 0 && <div className="mvp-report-timing"><small>작업롤 첫 판정 시점 (장착 후 코일 수, 롤 기준)</small>
             <div>{timing.buckets.map(b => <span key={b.label} style={{'--w': `${timing.n ? (b.count / timing.n) * 100 : 0}%`}}><i/><em>{b.label}</em><b>{b.count}</b></span>)}</div></div>}
         </article>
 
