@@ -368,10 +368,10 @@ def replay_get(user: dict = Depends(current_user)):
     return replay.state()
 
 
-@app.post('/api/replay', tags=['재생'], summary='API-11 재생 조작 play / pause / speed / step / seek')
+@app.post('/api/replay', tags=['재생'], summary='API-11 재생 조작 play / pause / speed / step / seek (admin 전용)')
 def replay_post(body: ReplayIn, user: dict = Depends(current_user)):
-    """API-11 재생 조작. operator·manager·admin만 가능"""
-    if user['role'] not in ('admin', 'manager', 'operator'):
+    """API-11 재생 조작. 시스템 관리자(admin)만 가능 (재생은 모든 사용자 화면의 시간을 함께 움직인다)"""
+    if user['role'] != 'admin':
         raise ApiError(403, 'forbidden', '재생 조작 권한이 없습니다')
     try:
         return replay.command(body.command, body.value, body.row_num)

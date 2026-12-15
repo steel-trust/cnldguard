@@ -87,7 +87,7 @@ def login(app_module):
 def goto(login):
     """재생 위치를 row로 옮긴다 (그 구간의 경보가 만들어짐)"""
     def _goto(row: int):
-        r = login('operator01').post('/api/replay', json={'command': 'seek', 'row_num': row})
+        r = login('admin01').post('/api/replay', json={'command': 'seek', 'row_num': row})
         assert r.status_code == 200, r.text
         return r.json()
     return _goto

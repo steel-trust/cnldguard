@@ -1,6 +1,8 @@
 """API 시나리오 테스트: 웹 화면이 실제로 부르는 순서대로 API를 불러 본다
 테스트 세계는 conftest.world (파일 5 자리, 행 90~160). 재생 시작 위치는 100
 """
+import pytest
+
 from conftest import find_alarm
 
 
@@ -129,6 +131,13 @@ def test_other_domain_judgment_is_forbidden(login, goto):
 def test_viewer_cannot_control_replay(login):
     r = login('viewer01').post('/api/replay', json={'command': 'play'})
     assert r.status_code == 403
+
+
+@pytest.mark.parametrize('username', ['operator01', 'manager01', 'workroll_lead'])
+def test_only_admin_can_control_replay(login, username):
+    r = login(username).post('/api/replay', json={'command': 'pause'})
+    assert r.status_code == 403
+    assert login('admin01').post('/api/replay', json={'command': 'pause'}).status_code == 200
 
 
 def test_viewer_can_read_replay(login):
