@@ -389,7 +389,8 @@ SELECT a.alarm_id, a.domain, a.group_key, a.stand, a.occurrence, a.status, a.cre
        l.judgment_id AS latest_judgment_id, l.row_num AS latest_row, l.coil_id AS latest_coil_id,
        l.score, l.prob, l.decision, l.roll_id, r.rule_version, r.model_name,
        (r.params->>'threshold')::float AS threshold,
-       cs.roll_campaign, cs.coils_since_install, cs.work_roll_mileage
+       cs.roll_campaign, cs.coils_since_install, cs.work_roll_mileage,
+       fcs.coils_since_install AS first_coils_since_install
 FROM tcm.alarm a
 JOIN tcm.model_run m ON m.run_id = a.run_id AND m.is_active
 JOIN tcm.rule r ON r.rule_version = m.rule_version
@@ -399,6 +400,7 @@ JOIN LATERAL (
     WHERE j.judgment_id IN (a.first_judgment_id, a.latest_judgment_id) AND j.row_num <= %(upto)s
     ORDER BY j.row_num DESC LIMIT 1) l ON true
 LEFT JOIN tcm.coil_stand cs ON cs.coil_id = l.coil_id AND cs.stand = l.stand
+LEFT JOIN tcm.coil_stand fcs ON fcs.coil_id = f.coil_id AND fcs.stand = f.stand   -- 첫 판정 시점 = 장착 후 몇 코일째에 잡았나
 WHERE NOT a.is_test AND a.deleted_at IS NULL AND a.data_id = %(data_id)s
 """
 # 경보 목록·상세: 첫 판정이 재생 위치 이하인 경보 (뒤에 조건을 AND로 더 붙인다)
@@ -423,6 +425,7 @@ def alarm_row(r: dict) -> dict:
                     'rule_version': r['rule_version'], 'model_name': r['model_name']},
         'roll': None if r['roll_id'] is None else {'roll_id': r['roll_id'], 'roll_campaign': r['roll_campaign'],
                                                    'coils_since_install': r['coils_since_install'],
+                                                   'first_coils_since_install': r.get('first_coils_since_install'),
                                                    'rul': rul_coils(r['coils_since_install'], r.get('work_roll_mileage'))},
         'created_at': r['created_at'], 'updated_at': r['updated_at'],
     }
@@ -742,8 +745,8 @@ def report_summary(domain: Optional[Literal['all', 'workroll', 'bearing', 'elect
         rolls.append({'roll_id': ro['roll_id'], 'stand': ro['stand'], 'roll_campaign': ro['roll_campaign'],
                       'first_row': ro['first_row_num'], 'last_row': ro['last_row'], 'coils': ro['coils'],
                       'mileage': _f(ro['mileage']), 'rul': rul_coils(ro['coils'], _f(ro['mileage'])),
-                      'alarms': len(mine), 'first_alarm_coils': min((r['coils_since_install'] for r in mine
-                                                                     if r['coils_since_install'] is not None), default=None),
+                      'alarms': len(mine), 'first_alarm_coils': min((r['first_coils_since_install'] for r in mine
+                                                                     if r['first_coils_since_install'] is not None), default=None),
                       'replace_requests': len(reqs), 'approved': len(approved),
                       'approval_lead_min': round(sum(leads) / len(leads), 2) if leads else None})
     rolls.sort(key=lambda x: (-x['alarms'], x['roll_id']))
