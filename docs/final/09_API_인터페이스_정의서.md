@@ -14,7 +14,7 @@ Dec 1, 2026 · @Dohyeon
 | 로그인 | GET /api/auth/accounts | 로그인 화면 계정 빠른 선택 (서버는 `LOGIN_ACCOUNT_LIST=off`면 404) |
 | 로그인 | POST /api/auth/password | 내 비밀번호 변경 |
 | 상태 | GET /api/health | 서버·DB 상태 (로그인 불필요) |
-| 재생 | GET /api/replay · POST /api/replay | 재생 상태 / play·pause·speed·step·seek (operator·manager·admin) |
+| 재생 | GET /api/replay · POST /api/replay | 재생 상태 / play·pause·speed·step·seek (admin) |
 | 경보 | GET /api/alarms · GET /api/alarms/{id} | 경보 목록(내 담당 분야, 최신순) / 경보 상세(판정 추이·조치 이력) |
 | 판정 | GET /api/judgments/{id} · GET /api/judgments/{id}/methods | 판정 상세(근거 점수·모델·같은 코일의 다른 스탠드·원본 측정값) / 판정 방법 비교(같은 코일·스탠드를 고정 상한값·CUSUM·제안 모델로 판정한 결과) |
 | 표면 | GET /api/surface/coils | 카메라 5대 판정: 코일별 원인 스탠드와 스탠드별 AI 상자 |
@@ -64,7 +64,7 @@ Dec 1, 2026 · @Dohyeon
 | API-17 | POST | `/api/auth/logout` | 로그아웃 | 없음 | 헤더 로그아웃 |
 | API-10 | GET | `/api/health` | 서버·DB 상태, 재생 상태 | 없음 | 헤더 연결 상태줄, SCR-04 데이터 품질 |
 | API-11 | GET | `/api/replay` | 재생 위치·가상 시각 (부를 때마다 위치 갱신 + 그 구간 경보 생성) | 로그인 | 헤더 재생 Row, SCR-01 공통 데이터 재생, SCR-04 |
-| API-12 | POST | `/api/replay` | 재생 조작: play, pause, speed, step, seek | operator·manager·admin | SCR-01 재생·배속·+100 코일·Row 이동 |
+| API-12 | POST | `/api/replay` | 재생 조작: play, pause, speed, step, seek | admin | SCR-01 재생·배속·+100 코일·Row 이동 |
 | API-02 | GET | `/api/alarms` | 경보 목록 (재생 위치까지, 내 분야만, 최신순) | 로그인 | SCR-01 KPI·최근 경보, SCR-02, SCR-05, SCR-06, POP-02, 헤더 분야 필터 건수 |
 | API-02-1 | GET | `/api/alarms/{alarm_id}` | 경보 상세: 판정 추이 + 조치 이력 | 로그인 (내 분야) | POP-01 경보 상세 |
 | API-03 | GET | `/api/judgments/{judgment_id}` | 판정 상세: 점수·모델·경보선, 같은 코일 다른 스탠드, 원본 측정값 | 로그인 (내 분야) | POP-01 안 판정 근거 |
@@ -203,7 +203,7 @@ Dec 1, 2026 · @Dohyeon
 | 400 | `invalid_input` | 오판 사유·조치 완료 메모 빠짐, 재생 값 범위 밖 |
 | 400 | `not_found` | 없는 대상을 가리키는 값 (DB 참조 오류) |
 | 401 | `unauthorized` / `login_failed` | 로그인 안 함 / 아이디·비밀번호 틀림 |
-| 403 | `forbidden` | 권한 없는 역할(viewer의 조치·재생 조작), 담당이 아닌 분야 |
+| 403 | `forbidden` | 권한 없는 역할(viewer의 조치, admin이 아닌 계정의 재생 조작), 담당이 아닌 분야 |
 | 404 | `not_found` | 경보·판정이 없거나 아직 재생 위치에 도달하지 않음 |
 | 409 | `duplicate` | 같은 조치를 이미 기록함 |
 | 409 | `rule_violation` | 경보 상태 순서 위반, 승인 규칙 위반 (메시지에 이유) |

@@ -197,11 +197,9 @@ const hasPermission = (user, permKey, fallback) => {
   return Boolean(fallback);
 };
 
-const canReplay = user => hasPermission(
-  user,
-  'replay:control',
-  ['operator','manager','admin'].includes(user?.role)
-);
+// 공통 데이터 재생(시연용 시간 조작)은 시스템 관리자(admin)만 보고 조작한다.
+// 다른 역할에는 재생 패널·재생 바로가기 자체를 그리지 않는다 (서버도 POST /api/replay를 admin만 허용).
+const canReplay = user => user?.role === 'admin';
 
 const canAct = user => hasPermission(
   user,
@@ -1037,7 +1035,7 @@ function CamAiUpload() {
 
 // ========== 4. 경보 상세 · 조치 · 스탠드 패널 ==========
 // 경보 상세: /api/alarms/{id}(추이·조치 이력)와 /api/judgments/{id}(근거 점수·원본 측정값)를 같이 불러 보여 준다
-function AlarmDetail({alarm,onClose,onNavigate}) {
+function AlarmDetail({alarm,onClose,onNavigate,canReplay=false}) {
   const [detail,setDetail]=useState(null);
   const [judgment,setJudgment]=useState(null);
   const [busy,setBusy]=useState(true);
@@ -1099,7 +1097,7 @@ function AlarmDetail({alarm,onClose,onNavigate}) {
           {alarmData?.roll&&<div><small>장착 후 코일</small><b>{fmtNum(alarmData.roll.coils_since_install)}</b></div>}
           {rulOf(alarmData)!=null&&<div><small>남은 코일 수 (RUL)</small><b>{fmtNum(rulOf(alarmData))}코일</b></div>}
         </div>
-        {onNavigate&&<AlarmRelatedLinks alarm={alarmData} rowNum={alarmRowNum(judgmentData,latest,first)} onNavigate={onNavigate}/>}
+        {onNavigate&&<AlarmRelatedLinks alarm={alarmData} rowNum={canReplay?alarmRowNum(judgmentData,latest,first):null} onNavigate={onNavigate}/>}
         {trend.length>0&&<section className="mvp-subpanel">
           <h3>경보 판정 추이 <small className="mvp-muted">({trend.length}개 관측)</small></h3>
           <div style={{width:'100%',overflow:'hidden'}}>
@@ -1826,6 +1824,7 @@ export default function MvpDashboard() {
     if(kind==='alarms')return goTo('alarms',{domain,stand:stand??'all',roll:null});
     if(kind==='reports')return goTo('reports',{domain,stand:stand??'all'});
     if(kind==='replay'){
+      if(!canReplay(user))return;
       setSeekRow(String(row));
       goTo('overview');
       setTimeout(()=>document.getElementById('mvp-replay-panel')?.scrollIntoView({behavior:'smooth',block:'center'}),120);
@@ -1964,7 +1963,7 @@ export default function MvpDashboard() {
         {tab==='overview'&&<>
           <section className="mvp-kpis">
             <article {...kpiLink(()=>goTo('quality'))} title="데이터 품질 화면으로"><small>API · DB 상태</small><strong>{health?'정상':'확인 중'}</strong><span>{health?.db==='ok'?'DB 연결 정상':health?.db_status||health?.database||'DB 상태 확인'}</span></article>
-            <article {...kpiLink(()=>document.getElementById('mvp-replay-panel')?.scrollIntoView({behavior:'smooth',block:'center'}))} title="재생 패널로"><small>재생 상태 · 위치</small><strong>{isPlaying?'재생 중':state==='—'?'—':'일시정지'}</strong><span>Row {fmtNum(row)} / {fmtNum(replay?.last_row)}</span></article>
+            <article {...(canReplay(user)?{...kpiLink(()=>document.getElementById('mvp-replay-panel')?.scrollIntoView({behavior:'smooth',block:'center'})),title:'재생 패널로'}:{})}><small>재생 상태 · 위치</small><strong>{isPlaying?'재생 중':state==='—'?'—':'일시정지'}</strong><span>Row {fmtNum(row)} / {fmtNum(replay?.last_row)}</span></article>
             <article {...kpiLink(()=>canViewCamera(user)?goTo('camera'):goTo('quality'))} title={canViewCamera(user)?'설비 카메라 화면으로':'데이터 품질 화면으로'}><small>설비 카메라 가동 감지</small><strong>{camMeta.label}</strong><span>{camMeta.desc.split(' (')[0]}</span></article>
             <article {...kpiLink(()=>goTo('alarms'))} title="경보 및 조치 이력으로"><small>조회된 경보 ({filterDomain==='all'?'전체':DOMAIN_LABEL[filterDomain]||filterDomain})</small><strong>{alarmCount.toLocaleString('ko-KR')}</strong><span>현재 필터 기준 · 최신순</span></article>
           </section>
@@ -2004,7 +2003,7 @@ export default function MvpDashboard() {
             onOpenStand={()=>openStand(selectedStand.slice(1))}
           />
 
-          <ReplayPanel
+          {canReplay(user)&&<ReplayPanel
             replay={replay}
             isPlaying={isPlaying}
             speed={speed}
@@ -2013,7 +2012,7 @@ export default function MvpDashboard() {
             canControl={canReplay(user)}
             busy={busy}
             onCommand={(command,extra)=>{if(command==='speed')setSpeed(extra.value);replayCommand(command,extra);}}
-          />
+          />}
           <section className="mvp-panel">
             <div className="mvp-panel-head"><div><span className="mvp-eyebrow">LATEST ALARMS</span><h2>최근 경보</h2></div><button type="button" className="cg-btn sm" onClick={()=>goTo('alarms',{stand:'all',roll:null})}><AlertTriangle size={14} aria-hidden="true"/>전체 경보 보기<ArrowRight size={14} aria-hidden="true"/></button></div>
             <AlarmTable alarms={alarms.slice(0,8)} onDetail={setSelectedAlarm} compact onOpenStand={openStand} onOpenRoll={openRoll}/>
@@ -2076,7 +2075,7 @@ export default function MvpDashboard() {
           </div>
           <div className="cg-action-row">
             {canViewCamera(user)&&<button type="button" className="cg-btn" onClick={()=>goTo('camera')}><Camera size={16} aria-hidden="true"/>설비 카메라</button>}
-            <button type="button" className="cg-btn" onClick={()=>{goTo('overview');setTimeout(()=>document.getElementById('mvp-replay-panel')?.scrollIntoView({behavior:'smooth',block:'center'}),120);}}><CirclePlay size={16} aria-hidden="true"/>재생 패널</button>
+            {canReplay(user)&&<button type="button" className="cg-btn" onClick={()=>{goTo('overview');setTimeout(()=>document.getElementById('mvp-replay-panel')?.scrollIntoView({behavior:'smooth',block:'center'}),120);}}><CirclePlay size={16} aria-hidden="true"/>재생 패널</button>}
             <button type="button" className="cg-btn primary" onClick={()=>refresh()}><RefreshCw size={16} aria-hidden="true"/>지금 다시 확인</button>
           </div>
         </section>}
@@ -2150,7 +2149,7 @@ export default function MvpDashboard() {
       onOpenAlarms={()=>openStandAlarms(standPanelId.slice(1))}
       onActed={()=>{refresh().catch(()=>{});}}
     />}
-    {selectedAlarm&&<AlarmDetail alarm={selectedAlarm} onClose={()=>setSelectedAlarm(null)} onNavigate={navigateFromAlarm}/>}
+    {selectedAlarm&&<AlarmDetail alarm={selectedAlarm} onClose={()=>setSelectedAlarm(null)} onNavigate={navigateFromAlarm} canReplay={canReplay(user)}/>}
   </div>;
 }
 
